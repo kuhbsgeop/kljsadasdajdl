@@ -39,11 +39,11 @@ class XuiCaddyInsertionTests(unittest.TestCase):
 }
 
 :80 {
-    route {
-        handle /.well-known/acme-challenge/* {
-            root * /usr/share/caddy
-            file_server
-        }
+    handle /.well-known/acme-challenge/* {
+        root * /usr/share/caddy
+        file_server
+    }
+    handle {
         redir https://{host}{uri} 308
     }
 }

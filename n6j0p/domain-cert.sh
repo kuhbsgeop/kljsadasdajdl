@@ -364,14 +364,14 @@ write_caddyfile() {
 }
 
 :80 {
-	route {
-		# ACME http-01 challenge must run before the HTTPS redirect.
+		# ACME http-01 challenge is handled before the redirect fallback.
 		handle /.well-known/acme-challenge/* {
 			root * /usr/share/caddy
 			file_server
 		}
-		redir https://{host}{uri} 308
-	}
+		handle {
+			redir https://{host}{uri} 308
+		}
 }
 
 :443 {
@@ -412,17 +412,17 @@ EOF
   elif [ "${TLS_CERT_FILE:-}" != "" ] && [ "${HTTPS_HTTP_MODE:-reject}" = "reject" ]; then
     cat > caddy/Caddyfile <<'EOF'
 :80 {
-	route {
-		header {
-			X-Content-Type-Options nosniff
-			Referrer-Policy no-referrer
-			X-Frame-Options DENY
-		}
-		# ACME http-01 challenge must run before the HTTP rejection.
-		handle /.well-known/acme-challenge/* {
-			root * /usr/share/caddy
-			file_server
-		}
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		X-Frame-Options DENY
+	}
+	# ACME http-01 challenge is handled before the rejection fallback.
+	handle /.well-known/acme-challenge/* {
+		root * /usr/share/caddy
+		file_server
+	}
+	handle {
 		respond "HTTPS is required." 403
 	}
 }
@@ -430,32 +430,32 @@ EOF
   else
     cat > caddy/Caddyfile <<'EOF'
 :80 {
-	route {
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		X-Frame-Options DENY
+	}
+	# ACME http-01 challenge is handled before the site fallback.
+	handle /.well-known/acme-challenge/* {
+		root * /usr/share/caddy
+		file_server
+	}
+	handle_path /subconverter/* {
+		reverse_proxy 127.0.0.1:${SUBCONVERTER_PORT:-25500}
+	}
+	handle_path /subconfig-api/* {
+		reverse_proxy 127.0.0.1:${SUB_CONFIG_PORT:-27880}
+	}
+	@yamlConfig path /sub/config/*.yaml /sub/config/*.yml
+	handle @yamlConfig {
 		header {
-			X-Content-Type-Options nosniff
-			Referrer-Policy no-referrer
-			X-Frame-Options DENY
+			Content-Type "text/yaml; charset=utf-8"
+			defer
 		}
-		# ACME http-01 challenge must be served directly before any fallback route.
-		handle /.well-known/acme-challenge/* {
-			root * /usr/share/caddy
-			file_server
-		}
-		handle_path /subconverter/* {
-			reverse_proxy 127.0.0.1:${SUBCONVERTER_PORT:-25500}
-		}
-		handle_path /subconfig-api/* {
-			reverse_proxy 127.0.0.1:${SUB_CONFIG_PORT:-27880}
-		}
-		@yamlConfig path /sub/config/*.yaml /sub/config/*.yml
-		handle @yamlConfig {
-			header {
-				Content-Type "text/yaml; charset=utf-8"
-				defer
-			}
-			root * /usr/share/caddy
-			file_server
-		}
+		root * /usr/share/caddy
+		file_server
+	}
+	handle {
 		root * /usr/share/caddy
 		file_server
 	}
