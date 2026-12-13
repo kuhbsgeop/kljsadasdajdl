@@ -545,7 +545,7 @@ domain_cert_menu() {
     return 0
   fi
   requested_domains="$domains"
-  echo "${yellow}将自动启用 HTTPS、域名分享地址、VLESS Reality、Trojan WS TLS、协议守护，并重建全部自动域名节点。${plain}"
+  echo "${yellow}将申请/更新证书并配置域名；已有节点会保留，只有首次从 IP/HTTP 迁移时才执行必要的受管理节点迁移。${plain}"
 
   set_env_var ACME_EMAIL "${ACME_EMAIL:-admin@${domains%%,*}}"
   set_env_var ENABLE_ACME "1"
@@ -557,14 +557,15 @@ domain_cert_menu() {
   set_env_var DOMAIN_NODE_MODE "1"
   set_env_var DOMAIN_PORT_MODE "1"
   set_env_var DOMAIN_PORT_STEP "${DOMAIN_PORT_STEP:-1}"
-  set_env_var RECREATE_MANAGED_INBOUNDS "1"
+  set_env_var RECREATE_ON_DOMAIN_UPDATE "0"
+  set_env_var RECREATE_MANAGED_INBOUNDS "0"
   set_env_var ENABLE_PROTOCOL_GUARD "1"
   set_env_var PROTOCOL_GUARD_ACTION "disable"
   set_env_var SAFE_PROTOCOLS "${SAFE_PROTOCOLS:-vless,trojan,shadowsocks,wireguard,hysteria,tunnel}"
   set_env_var REQUIRE_SECURE_TRANSPORT "1"
 
   refresh_env
-  if ! RECREATE_MANAGED_INBOUNDS=1 REQUIRE_SECURE_TRANSPORT=1 REQUESTED_DOMAIN_NAMES="$requested_domains" ./scripts/domain-cert.sh --auto; then
+  if ! REQUIRE_SECURE_TRANSPORT=1 REQUESTED_DOMAIN_NAMES="$requested_domains" ./scripts/domain-cert.sh --auto; then
     echo "${yellow}域名证书本次没有全部完成；失败域名会保留为待补证书域名，修好 DNS/续费/CA 临时故障后再选 10 重试。${plain}"
   fi
   refresh_env

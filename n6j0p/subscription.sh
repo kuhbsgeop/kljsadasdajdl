@@ -518,12 +518,22 @@ main() {
   echo "  $(public_origin_hint)/sub/"
   echo "Forward web UI:"
   echo "  $(public_origin_hint)/forward/"
-  echo "Tokenized local node subscription:"
-  echo "  $(public_origin_hint)/subscriptions/${SUBSCRIPTION_TOKEN}.txt"
   echo "Default conversion config:"
   echo "  $(public_origin_hint)/sub/config/3.5.yaml"
-  echo "Rules editor token:"
-  echo "  ${SUB_CONFIG_ADMIN_TOKEN}"
+  if [ "${SHOW_SUBSCRIPTION_SECRETS:-0}" = "1" ]; then
+    echo "Tokenized local node subscription:"
+    echo "  $(public_origin_hint)/subscriptions/${SUBSCRIPTION_TOKEN}.txt"
+    echo "Rules editor token:"
+    echo "  ${SUB_CONFIG_ADMIN_TOKEN}"
+  else
+    echo "Subscription access tokens are stored in .env (mode 600); set SHOW_SUBSCRIPTION_SECRETS=1 to display them."
+  fi
 }
+
+if [ "${1:-}" = "--refresh-only" ]; then
+  ensure_xui_api_env
+  refresh_links_from_api
+  exit $?
+fi
 
 main "$@"

@@ -1,0 +1,163 @@
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "n6j0p" / "domain-cert.sh"
+
+
+class DomainCertCaddyTests(unittest.TestCase):
+    def render_caddyfile(self, https_enabled, http_mode):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script_dir = root / "n6j0p"
+            script_dir.mkdir()
+            script_copy = script_dir / "domain-cert.sh"
+            source = SCRIPT.read_text(encoding="utf-8").split('\ncase "${1:-}" in', 1)[0]
+            script_copy.write_text(source, encoding="utf-8")
+            (root / ".env").write_text(
+                "\n".join(
+                    [
+                        "SERVER_ADDR=example.com",
+                        "DOMAIN_NAMES=example.com",
+                        "PANEL_PORT=2053",
+                        "WEB_BASE_PATH=panel",
+                        "TLS_CERT_FILE=/root/cert/domains/fullchain.pem",
+                        "TLS_KEY_FILE=/root/cert/domains/privkey.pem",
+                        f"HTTPS_SITE_ENABLE={https_enabled}",
+                        f"HTTPS_HTTP_MODE={http_mode}",
+                        "ENABLE_RUSTDESK=0",
+                        "XUI_BUILTIN_SUB_ENABLE=0",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["SCRIPT"] = str(script_copy)
+            result = subprocess.run(
+                ["bash", "-c", 'source "$SCRIPT"; write_caddyfile; cat caddy/Caddyfile'],
+                cwd=root,
+                text=True,
+                capture_output=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+    def test_domain_cert_preserves_explicit_cli_safety_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script_dir = root / "n6j0p"
+            script_dir.mkdir()
+            script_copy = script_dir / "domain-cert.sh"
+            source = SCRIPT.read_text(encoding="utf-8").split('\ncase "${1:-}" in', 1)[0]
+            script_copy.write_text(source, encoding="utf-8")
+            (root / ".env").write_text(
+                "\n".join(
+                    [
+                        "APPLY_AFTER_DOMAIN=1",
+                        "AUTO_ENABLE_TROJAN=1",
+                        "RECREATE_ON_DOMAIN_UPDATE=1",
+                        "RECREATE_MANAGED_INBOUNDS=1",
+                        "STRICT_DOMAIN_CERT=0",
+                        "REQUIRE_DOMAIN_ORIGIN=0",
+                        "SKIP_FIREWALL_UPDATE=0",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env.update(
+                {
+                    "SCRIPT": str(script_copy),
+                    "APPLY_AFTER_DOMAIN": "0",
+                    "AUTO_ENABLE_TROJAN": "0",
+                    "RECREATE_ON_DOMAIN_UPDATE": "0",
+                    "RECREATE_MANAGED_INBOUNDS": "0",
+                    "STRICT_DOMAIN_CERT": "1",
+                    "REQUIRE_DOMAIN_ORIGIN": "1",
+                    "SKIP_FIREWALL_UPDATE": "1",
+                }
+            )
+            result = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    'source "$SCRIPT"; printf "%s|%s|%s|%s|%s|%s|%s" "$APPLY_AFTER_DOMAIN" "$AUTO_ENABLE_TROJAN" "$RECREATE_ON_DOMAIN_UPDATE" "$RECREATE_MANAGED_INBOUNDS" "$STRICT_DOMAIN_CERT" "$REQUIRE_DOMAIN_ORIGIN" "$SKIP_FIREWALL_UPDATE"',
+                ],
+                cwd=root,
+                text=True,
+                capture_output=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "0|0|0|0|1|1|1")
+
+    def test_http01_caddy_route_is_reloaded_before_acme_issue(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        preflight = source.split('write_mask_page "$primary"', 1)[1].split(
+            'if [ "${ENABLE_ACME:-1}" = "1" ] && [ -n "$cert_domains" ]; then',
+            1,
+        )[0]
+        self.assertIn("cert_covers_domains", preflight)
+        self.assertIn("start_mask_site", preflight)
+
+    def test_acme_reload_restarts_xray_core_not_the_container(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        reload_command = source.split("cert_reload_cmd() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("restartXrayService", reload_command)
+        self.assertIn("caddy reload", reload_command)
+        self.assertNotIn("docker restart", reload_command)
+
+    def test_secure_panel_skips_restart_when_already_local(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        secure = source.split("secure_panel_for_https() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn('PANEL_LISTEN_IP:-127.0.0.1}" != "127.0.0.1"', secure)
+        self.assertIn('if [ "$needs_restart" != "1" ]', secure)
+
+    def test_domain_cert_hy2_path_does_not_rebuild_or_restart_existing_services(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn('XUI_BUILTIN_RESTART=0 ./scripts/xui-builtin-subscription.sh', source)
+        self.assertIn('./scripts/subscription.sh --refresh-only', source)
+        self.assertIn(
+            'if [ "${APPLY_AFTER_DOMAIN:-1}" = "1" ] && [ "${ENABLE_PROTOCOL_GUARD:-1}" = "1" ]',
+            source,
+        )
+        self.assertIn('if [ "${SKIP_FIREWALL_UPDATE:-0}" != "1" ]', source)
+
+    def test_https_redirect_keeps_http01_challenge_reachable(self):
+        caddyfile = self.render_caddyfile(1, "redirect")
+        self.assertIn("handle /.well-known/acme-challenge/*", caddyfile)
+        self.assertIn("root * /usr/share/caddy", caddyfile)
+        self.assertIn("file_server", caddyfile)
+        self.assertIn("redir https://{host}{uri} 308", caddyfile)
+        self.assertLess(
+            caddyfile.index("handle /.well-known/acme-challenge/*"),
+            caddyfile.index("redir https://{host}{uri} 308"),
+        )
+
+    def test_domain_menu_defaults_to_preserving_existing_managed_inbounds(self):
+        menu = (ROOT / "n6j0p" / "menu.sh").read_text(encoding="utf-8")
+        self.assertIn('set_env_var RECREATE_ON_DOMAIN_UPDATE "0"', menu)
+        self.assertIn('set_env_var RECREATE_MANAGED_INBOUNDS "0"', menu)
+        self.assertNotIn('RECREATE_MANAGED_INBOUNDS=1 REQUIRE_SECURE_TRANSPORT', menu)
+
+    def test_http_reject_keeps_http01_challenge_reachable(self):
+        caddyfile = self.render_caddyfile(0, "reject")
+        self.assertIn("handle /.well-known/acme-challenge/*", caddyfile)
+        self.assertIn('respond "HTTPS is required." 403', caddyfile)
+        self.assertLess(
+            caddyfile.index("handle /.well-known/acme-challenge/*"),
+            caddyfile.index('respond "HTTPS is required." 403'),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,12 +6,26 @@ cd "$ROOT_DIR"
 
 [ -f .env ] || { echo ".env not found. Run install.sh first." >&2; exit 1; }
 
-REQUESTED_DOMAIN_NAMES="${REQUESTED_DOMAIN_NAMES:-}"
+OVERRIDE_KEYS=(REQUESTED_DOMAIN_NAMES APPLY_AFTER_DOMAIN AUTO_ENABLE_TROJAN RECREATE_ON_DOMAIN_UPDATE RECREATE_MANAGED_INBOUNDS STRICT_DOMAIN_CERT REQUIRE_DOMAIN_ORIGIN SKIP_FIREWALL_UPDATE)
+for key in "${OVERRIDE_KEYS[@]}"; do
+  if [ "${!key+x}" = "x" ]; then
+    printf -v "__override_${key}" '%s' "${!key}"
+  fi
+done
 
 set -a
 # shellcheck disable=SC1091
 . ./.env
 set +a
+
+for key in "${OVERRIDE_KEYS[@]}"; do
+  override_name="__override_${key}"
+  if [ "${!override_name+x}" = "x" ]; then
+    printf -v "$key" '%s' "${!override_name}"
+    export "$key"
+  fi
+done
+REQUESTED_DOMAIN_NAMES="${REQUESTED_DOMAIN_NAMES:-}"
 
 XUI_CONTAINER="${XUI_CONTAINER:-3xui}"
 CADDY_HTTPS_CONTAINER="${CADDY_HTTPS_CONTAINER:-3xui_https_site}"
@@ -486,11 +500,12 @@ install_acme() {
   curl -fsSL https://get.acme.sh | sh -s email="$email"
 }
 
-# Reload command stored with the certificate: after a renewal, both the
-# 3x-ui panel and the Caddy HTTPS site must pick up the new files. Restarting
-# only 3x-ui (the old behaviour) left Caddy serving the expired certificate.
+# Reload the Xray core and Caddy in place after renewal. Avoid restarting
+# the 3x-ui or Caddy containers so active proxy sessions are not interrupted.
 cert_reload_cmd() {
-  printf 'cd %s && docker restart %s >/dev/null 2>&1 || true; docker restart %s >/dev/null 2>&1 || true' "$ROOT_DIR" "$XUI_CONTAINER" "$CADDY_HTTPS_CONTAINER"
+  local api_url
+  api_url="http://127.0.0.1:${PANEL_PORT:-2053}/${WEB_BASE_PATH#/}/panel/api/server/restartXrayService"
+  printf 'token="$(docker exec %s /app/x-ui setting -getApiToken true 2>/dev/null | awk '\''/apiToken:/ {print $2}'\'' | tail -n1)"; if [ -n "$token" ]; then curl -fsS --connect-timeout 3 --max-time 30 -X POST -H "Authorization: Bearer $token" %s >/dev/null 2>&1 || true; fi; docker exec %s caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true' "$XUI_CONTAINER" "$api_url" "$CADDY_HTTPS_CONTAINER"
 }
 
 issue_cert() {
@@ -872,13 +887,24 @@ secure_panel_for_https() {
   if [ "${HTTPS_SITE_ENABLE:-0}" != "1" ]; then
     return
   fi
-  if [ "${AUTO_RANDOMIZE_DEFAULT_PANEL_PORT:-1}" = "1" ] && [ "${PANEL_PORT:-2053}" = "2053" ]; then
+
+  local needs_restart=0
+  if [ "${AUTO_RANDOMIZE_DEFAULT_PANEL_PORT:-1}" = "1" ] && [ "${PANEL_PORT:-2053}" = "2053" ] && [ "${PANEL_LISTEN_IP:-127.0.0.1}" != "127.0.0.1" ]; then
     PANEL_PORT="$(random_port)"
     set_env_var PANEL_PORT "$PANEL_PORT"
     log "Changed default panel port 2053 to random local port ${PANEL_PORT}."
+    needs_restart=1
   fi
-  set_env_var PANEL_LISTEN_IP "127.0.0.1"
-  PANEL_LISTEN_IP="127.0.0.1"
+  if [ "${PANEL_LISTEN_IP:-127.0.0.1}" != "127.0.0.1" ]; then
+    set_env_var PANEL_LISTEN_IP "127.0.0.1"
+    PANEL_LISTEN_IP="127.0.0.1"
+    needs_restart=1
+  fi
+
+  if [ "$needs_restart" != "1" ]; then
+    log "Panel already uses localhost binding and a non-default port; skipping unnecessary 3x-ui restart."
+    return
+  fi
   if docker inspect "$XUI_CONTAINER" >/dev/null 2>&1; then
     docker exec "$XUI_CONTAINER" /app/x-ui setting \
       -port "${PANEL_PORT:-2053}" \
@@ -902,7 +928,7 @@ main() {
   local old_https="${HTTPS_SITE_ENABLE:-0}"
   local old_use_domain="${USE_DOMAIN_FOR_LINKS:-1}"
   local old_domain_values merged_domains default_domains
-  local active_domains pending_domains covered_domains
+  local active_domains pending_domains covered_domains saved_tls_cert saved_tls_key
 
   if [ "${1:-}" != "--auto" ]; then
     echo "${cyan}域名 / HTTPS 证书自动配置${plain}"
@@ -974,6 +1000,26 @@ main() {
   ACME_EMAIL="$email"
 
   write_mask_page "$primary"
+
+  # Make the HTTP-01 route live before asking ACME to write a challenge.
+  # If no certificate is installed yet, start the HTTP-only site first.
+  if [ "${ENABLE_ACME:-1}" = "1" ] && [ -n "$cert_domains" ] && ! cert_covers_domains "$cert_domains"; then
+    saved_tls_cert="${TLS_CERT_FILE:-}"
+    saved_tls_key="${TLS_KEY_FILE:-}"
+    if [ ! -s "$ROOT_DIR/data/cert/domains/fullchain.pem" ] || [ ! -s "$ROOT_DIR/data/cert/domains/privkey.pem" ]; then
+      TLS_CERT_FILE=""
+      TLS_KEY_FILE=""
+    fi
+    if ! start_mask_site; then
+      TLS_CERT_FILE="$saved_tls_cert"
+      TLS_KEY_FILE="$saved_tls_key"
+      log "Could not activate the Caddy HTTP-01 route; aborting certificate request."
+      return 1
+    fi
+    TLS_CERT_FILE="$saved_tls_cert"
+    TLS_KEY_FILE="$saved_tls_key"
+  fi
+
 
   if [ "${ENABLE_ACME:-1}" = "1" ] && [ -n "$cert_domains" ]; then
     if [ "$cert_domains" != "$domains" ]; then
@@ -1079,13 +1125,15 @@ main() {
     ENABLE_TROJAN="1"
   fi
 
-  configure_firewall_ports
+  if [ "${SKIP_FIREWALL_UPDATE:-0}" != "1" ]; then
+    configure_firewall_ports
+  fi
   secure_panel_for_https
 
   if [ "${APPLY_AFTER_DOMAIN:-1}" = "1" ] && docker inspect "$XUI_CONTAINER" >/dev/null 2>&1; then
     ENABLE_TROJAN="${ENABLE_TROJAN:-0}" RECREATE_MANAGED_INBOUNDS="${RECREATE_MANAGED_INBOUNDS:-0}" ./scripts/apply-presets.sh || true
   fi
-  if [ "${ENABLE_PROTOCOL_GUARD:-1}" = "1" ] && [ -x ./scripts/protocol-guard.sh ] && docker inspect "$XUI_CONTAINER" >/dev/null 2>&1; then
+  if [ "${APPLY_AFTER_DOMAIN:-1}" = "1" ] && [ "${ENABLE_PROTOCOL_GUARD:-1}" = "1" ] && [ -x ./scripts/protocol-guard.sh ] && docker inspect "$XUI_CONTAINER" >/dev/null 2>&1; then
     PROTOCOL_GUARD_ACTION="${PROTOCOL_GUARD_ACTION:-disable}" ./scripts/protocol-guard.sh || true
   fi
   if [ "${RECREATE_MANAGED_INBOUNDS:-0}" = "1" ]; then
@@ -1096,10 +1144,18 @@ main() {
   start_mask_site
 
   if [ "${HTTPS_SITE_ENABLE:-0}" = "1" ] && [ -x ./scripts/xui-builtin-subscription.sh ]; then
-    ./scripts/xui-builtin-subscription.sh || true
+    if [ "${APPLY_AFTER_DOMAIN:-1}" = "0" ]; then
+      XUI_BUILTIN_RESTART=0 ./scripts/xui-builtin-subscription.sh || true
+    else
+      ./scripts/xui-builtin-subscription.sh || true
+    fi
   fi
   if [ -x ./scripts/subscription.sh ]; then
-    ./scripts/subscription.sh || true
+    if [ "${APPLY_AFTER_DOMAIN:-1}" = "0" ]; then
+      ./scripts/subscription.sh --refresh-only || true
+    else
+      ./scripts/subscription.sh || true
+    fi
   fi
 
   echo

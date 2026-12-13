@@ -6,10 +6,17 @@ cd "$ROOT_DIR"
 
 [ -f .env ] || { echo ".env not found. Run install.sh first." >&2; exit 1; }
 
+XUI_BUILTIN_RESTART_OVERRIDE_SET="${XUI_BUILTIN_RESTART+x}"
+XUI_BUILTIN_RESTART_OVERRIDE_VALUE="${XUI_BUILTIN_RESTART:-}"
+
 set -a
 # shellcheck disable=SC1091
 . ./.env
 set +a
+
+if [ "$XUI_BUILTIN_RESTART_OVERRIDE_SET" = "x" ]; then
+  XUI_BUILTIN_RESTART="$XUI_BUILTIN_RESTART_OVERRIDE_VALUE"
+fi
 
 XUI_CONTAINER="${XUI_CONTAINER:-3xui}"
 PANEL_PORT="${PANEL_PORT:-2053}"
@@ -394,9 +401,12 @@ upsert_caddy_proxy() {
   [ "$HTTPS_SITE_ENABLE" = "1" ] || return 0
   [ -f caddy/Caddyfile ] || return 0
 
-  local tmp block base_paths subid_paths
+  local tmp block backup base_paths subid_paths container
   tmp="$(mktemp)"
   block="$(mktemp)"
+  backup="caddy/Caddyfile.bak.$(date -u +%Y%m%dT%H%M%SZ)"
+  container="${CADDY_HTTPS_CONTAINER:-3xui_https_site}"
+  cp -p caddy/Caddyfile "$backup"
   base_paths="$(caddy_base_path_args)"
   subid_paths="$(caddy_subid_path_args)"
   cat > "$block" <<EOF
@@ -410,7 +420,7 @@ upsert_caddy_proxy() {
 	# 3xui builtin subscription end
 EOF
 
-  awk -v block_file="$block" '
+  if awk -v block_file="$block" '
     BEGIN {
       while ((getline line < block_file) > 0) {
         block = block line "\n"
@@ -419,23 +429,42 @@ EOF
     /# 3xui builtin subscription start/ { skip = 1; next }
     /# 3xui builtin subscription end/ { skip = 0; next }
     skip { next }
-    !inserted && $0 ~ /^[[:space:]]*(handle_path \/subconverter\/\*|root \*)/ {
+    /^[[:space:]]*:443[[:space:]]*[{]/ { in_https = 1 }
+    !inserted && in_https && /^[[:space:]]*tls[[:space:]]+/ {
+      print
       printf "%s", block
       inserted = 1
+      next
     }
     { print }
     END {
-      if (!inserted) {
-        printf "%s", block
-      }
+      if (!inserted) exit 1
     }
-  ' caddy/Caddyfile > "$tmp"
-  mv "$tmp" caddy/Caddyfile
-  rm -f "$block"
-
-  if docker inspect "${CADDY_HTTPS_CONTAINER:-3xui_https_site}" >/dev/null 2>&1; then
-    docker restart "${CADDY_HTTPS_CONTAINER:-3xui_https_site}" >/dev/null || true
+  ' caddy/Caddyfile > "$tmp"; then
+    chmod --reference=caddy/Caddyfile "$tmp" 2>/dev/null || chmod 644 "$tmp"
+    chown --reference=caddy/Caddyfile "$tmp" 2>/dev/null || true
+    mv "$tmp" caddy/Caddyfile
+    rm -f "$block"
+  else
+    rm -f "$tmp" "$block"
+    log "No HTTPS :443 TLS site found; refusing to insert the built-in subscription route."
+    return 1
   fi
+
+  if docker inspect "$container" >/dev/null 2>&1; then
+    if ! docker exec "$container" caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+      cp -p "$backup" caddy/Caddyfile
+      log "Caddy validation failed; restored the previous Caddyfile."
+      return 1
+    fi
+    if ! docker exec "$container" caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+      cp -p "$backup" caddy/Caddyfile
+      docker exec "$container" caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true
+      log "Caddy reload failed; restored the previous Caddyfile."
+      return 1
+    fi
+  fi
+  log "Built-in subscription routes were placed inside the HTTPS :443 site and Caddy reloaded."
 }
 
 secure_firewall() {
@@ -474,5 +503,10 @@ main() {
   secure_firewall
   restart_xui_later
 }
+
+if [ "${1:-}" = "--caddy-only" ]; then
+  upsert_caddy_proxy
+  exit $?
+fi
 
 main "$@"

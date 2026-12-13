@@ -1780,6 +1780,89 @@ write_panel_links() {
   done <<< "$emails"
 }
 
+run_hysteria2_only() {
+  local remark existed=0 restart_resp
+  [ "${ENABLE_HYSTERIA:-0}" = "1" ] || { echo "Set ENABLE_HYSTERIA=1 before adding Hysteria2." >&2; return 1; }
+  [ -n "${TLS_CERT_FILE:-}" ] && [ -n "${TLS_KEY_FILE:-}" ] || {
+    echo "Hysteria2 requires TLS_CERT_FILE and TLS_KEY_FILE." >&2
+    return 1
+  }
+  [ -n "${SERVER_ADDR:-}" ] || { echo "SERVER_ADDR is required for Hysteria2 links." >&2; return 1; }
+  [[ "${HYSTERIA_PORT:-8443}" =~ ^[0-9]+$ ]] \
+    && [ "${HYSTERIA_PORT:-8443}" -ge 1 ] && [ "${HYSTERIA_PORT:-8443}" -le 65535 ] || {
+    echo "HYSTERIA_PORT must be between 1 and 65535." >&2
+    return 1
+  }
+
+  # This path is deliberately additive: never delete/recreate any existing inbound.
+  RECREATE_MANAGED_INBOUNDS=0
+  wait_api
+  docker exec "$XUI_CONTAINER" test -s "$TLS_CERT_FILE" >/dev/null 2>&1 || {
+    echo "TLS certificate is not readable inside ${XUI_CONTAINER}: ${TLS_CERT_FILE}" >&2
+    return 1
+  }
+  docker exec "$XUI_CONTAINER" test -s "$TLS_KEY_FILE" >/dev/null 2>&1 || {
+    echo "TLS private key is not readable inside ${XUI_CONTAINER}: ${TLS_KEY_FILE}" >&2
+    return 1
+  }
+
+  remark="auto-hysteria2-${HYSTERIA_PORT:-8443}"
+  inbound_exists "$remark" && existed=1
+  if [ "$existed" = "0" ]; then
+    local conflict
+    conflict="$(api_get "/panel/api/inbounds/list" 2>/dev/null | jq -r --arg port "${HYSTERIA_PORT:-8443}" '
+      def stream:
+        if (.streamSettings | type) == "string" then (.streamSettings | fromjson? // {}) else (.streamSettings // {}) end;
+      .obj[]?
+      | select((.port | tostring) == $port and .enable == true)
+      | select(.protocol == "hysteria" or .protocol == "shadowsocks" or ((stream.network // "") | test("udp|kcp|quic"; "i")))
+      | (.remark // .protocol // "existing UDP inbound")
+    ' | head -n 1)"
+    if [ -n "$conflict" ]; then
+      echo "UDP port ${HYSTERIA_PORT:-8443} is already assigned to inbound: ${conflict}; choose another HYSTERIA_PORT." >&2
+      return 1
+    fi
+    if command -v ss >/dev/null 2>&1 && ss -H -lun "sport = :${HYSTERIA_PORT:-8443}" 2>/dev/null | grep -q .; then
+      echo "UDP port ${HYSTERIA_PORT:-8443} is already in use by another process; choose another HYSTERIA_PORT." >&2
+      return 1
+    fi
+  fi
+  : > runtime/client-links.txt
+  if [ "$existed" = "0" ]; then
+    write_hysteria2_optional >/dev/null 2>&1
+    inbound_exists "$remark" || {
+      echo "Hysteria2 inbound was not created; existing inbounds were not changed." >&2
+      return 1
+    }
+  fi
+
+  write_panel_links
+  if grep -q '^hysteria2://' runtime/panel-all-links.txt 2>/dev/null; then
+    {
+      echo "Panel-rendered all-nodes links"
+      awk '/^(vless|vmess|trojan|ss|hysteria2):\/\// { print }' runtime/panel-all-links.txt
+      echo
+    } > runtime/client-links.txt
+  fi
+
+  if [ "$existed" = "0" ]; then
+    restart_resp="$(api_post_form "/panel/api/server/restartXrayService")"
+    printf '%s' "$restart_resp" | jq -e '.success == true' >/dev/null || {
+      echo "Hysteria2 inbound was added, but Xray service restart did not confirm success." >&2
+      return 1
+    }
+  fi
+  chmod 600 runtime/client-links.txt runtime/panel-all-links.txt 2>/dev/null || true
+  echo "Hysteria2 inbound ready; existing inbounds were not recreated."
+  echo "Client links saved to runtime/client-links.txt"
+  echo "Panel-rendered links saved to runtime/panel-all-links.txt"
+}
+
+if [ "${1:-}" = "--hysteria2-only" ]; then
+  run_hysteria2_only
+  exit $?
+fi
+
 : > runtime/client-links.txt
 : > runtime/reality-dest-sites.txt
 wait_api

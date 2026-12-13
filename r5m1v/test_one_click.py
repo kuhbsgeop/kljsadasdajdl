@@ -17,6 +17,10 @@ run_install() {
 }
 run_update() { echo "update"; }
 run_amazon_global() { echo "amazon-global"; }
+run_hysteria2() {
+  printf 'hysteria2|domain=%s|enabled=%s|trojan=%s\n' \
+    "${DOMAIN_NAMES:-}" "${ENABLE_HYSTERIA:-unset}" "${ENABLE_TROJAN:-unset}"
+}
 main "$@"
 """
 
@@ -28,6 +32,8 @@ class OneClickTests(unittest.TestCase):
             for key in (
                 "DOMAIN_NAMES", "PANEL_LISTEN_IP", "HTTPS_SITE_ENABLE",
                 "STRICT_DOMAIN_CERT", "MENU_AFTER_INSTALL", "PUBLIC_HTTP_PANEL",
+                "ENABLE_HYSTERIA", "AUTO_ENABLE_TROJAN", "ENABLE_TROJAN",
+                "RECREATE_ON_DOMAIN_UPDATE", "RECREATE_MANAGED_INBOUNDS",
             ):
                 env.pop(key, None)
             script_copy = Path(tmp) / "one-click-test.sh"
@@ -76,6 +82,26 @@ class OneClickTests(unittest.TestCase):
         result = self.run_one_click(existing=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("bind=unset", result.stdout)
+
+    def test_hysteria2_command_enables_only_hysteria_by_default(self):
+        result = self.run_one_click("hy2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("hysteria2|domain=|enabled=1|trojan=0", result.stdout)
+
+    def test_hysteria2_command_accepts_domain(self):
+        result = self.run_one_click("hy2", "hy.example.com")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("domain=hy.example.com|enabled=1|trojan=0", result.stdout)
+
+    def test_hysteria2_alias_is_supported(self):
+        result = self.run_one_click("hysteria2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("enabled=1", result.stdout)
+
+    def test_hysteria2_rejects_extra_arguments(self):
+        result = self.run_one_click("hy2", "hy.example.com", "extra")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Usage: one-click.sh hy2 [domain]", result.stderr)
 
     def test_local_sources_only_from_real_entrypoint(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -50,7 +50,7 @@ configure_defaults() {
   export DOMAIN_NODE_MODE="${DOMAIN_NODE_MODE:-1}"
   export DOMAIN_PORT_MODE="${DOMAIN_PORT_MODE:-1}"
   export DOMAIN_PORT_STEP="${DOMAIN_PORT_STEP:-1}"
-  export RECREATE_ON_DOMAIN_UPDATE="${RECREATE_ON_DOMAIN_UPDATE:-1}"
+  export RECREATE_ON_DOMAIN_UPDATE="${RECREATE_ON_DOMAIN_UPDATE:-0}"
   export XUI_IMAGE="${XUI_IMAGE:-ghcr.io/mhsanaei/3x-ui:latest}"
 
   if [ -n "${DOMAIN_NAMES:-}" ]; then
@@ -66,7 +66,7 @@ configure_defaults() {
     export AUTO_ENABLE_TROJAN="${AUTO_ENABLE_TROJAN:-0}"
     export ENABLE_TROJAN="${ENABLE_TROJAN:-1}"
     export REQUIRE_SECURE_TRANSPORT="${REQUIRE_SECURE_TRANSPORT:-1}"
-    export RECREATE_MANAGED_INBOUNDS="${RECREATE_MANAGED_INBOUNDS:-1}"
+    export RECREATE_MANAGED_INBOUNDS="${RECREATE_MANAGED_INBOUNDS:-0}"
   fi
 
   # IP is the no-argument fresh-install default; do not overwrite an existing .env.
@@ -163,6 +163,147 @@ run_amazon_global() {
   run_install
 }
 
+set_env_file_var() {
+  local env_file="$1"
+  local key="$2"
+  local value="$3"
+  local tmp
+  [ -f "$env_file" ] || die "Missing environment file: $env_file"
+  tmp="$(mktemp "${env_file}.tmp.XXXXXX")"
+  awk -v k="$key" -v v="$value" '
+    BEGIN { done = 0 }
+    $0 ~ "^" k "=" {
+      if (!done) print k "=" v
+      done = 1
+      next
+    }
+    { print }
+    END { if (!done) print k "=" v }
+  ' "$env_file" > "$tmp"
+  chmod 600 "$tmp"
+  mv "$tmp" "$env_file"
+}
+
+read_env_file_var() {
+  awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$2"
+}
+
+run_hysteria2() {
+  local script_dir installed_dir target component tmp port domain_log
+  script_dir="$(local_project_dir)"
+  installed_dir="${INSTALL_DIR:-/opt/3xui-selfhost-kit}"
+
+  for target in "$script_dir" "$installed_dir"; do
+    [ -n "$target" ] && [ -f "${target}/.env" ] || continue
+    mkdir -p "${target}/scripts"
+    log "Enabling Hysteria2 in the existing installation at ${target}."
+
+    for component in apply-presets.sh open-ports.sh subscription.sh domain-cert.sh menu.sh xui-builtin-subscription.sh subconfig-api.py; do
+      tmp="$(mktemp)"
+      if [ -n "$script_dir" ] && [ -f "${script_dir}/n6j0p/${component}" ]; then
+        cp "${script_dir}/n6j0p/${component}" "$tmp"
+      elif ! curl -fsSL "${REPO_RAW_BASE}/n6j0p/${component}" -o "$tmp"; then
+        rm -f "$tmp"
+        die "Could not download scripts/${component}."
+      fi
+      case "$component" in
+        subconfig-api.py) chmod 644 "$tmp" ;;
+        *) chmod 700 "$tmp" ;;
+      esac
+      mv "$tmp" "${target}/scripts/${component}"
+    done
+
+    set_env_file_var "${target}/.env" ENABLE_HYSTERIA "1"
+    port="$(read_env_file_var HYSTERIA_PORT "${target}/.env")"
+    port="${port:-8443}"
+    [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] \
+      || die "HYSTERIA_PORT must be between 1 and 65535."
+    set_env_file_var "${target}/.env" HYSTERIA_PORT "$port"
+
+    if [ -n "${DOMAIN_NAMES:-}" ]; then
+      log "Issuing/updating the domain certificate without reapplying existing proxy inbounds."
+      (cd "$target" && ./scripts/open-ports.sh 80/tcp) >/dev/null 2>&1 || die "Could not ensure HTTP port 80 for ACME validation."
+      if [ "$(read_env_file_var HTTPS_SITE_ENABLE "${target}/.env")" = "1" ]; then
+        (cd "$target" && ./scripts/open-ports.sh 443/tcp) >/dev/null 2>&1 || die "Could not ensure HTTPS port 443."
+      fi
+      mkdir -p "${target}/runtime"
+      chmod 700 "${target}/runtime"
+      domain_log="${target}/runtime/hy2-domain-cert.log"
+      touch "$domain_log"
+      chmod 600 "$domain_log"
+      if ! (
+        cd "$target"
+        REQUESTED_DOMAIN_NAMES="$DOMAIN_NAMES" \
+        APPLY_AFTER_DOMAIN=0 \
+        AUTO_ENABLE_TROJAN=0 \
+        RECREATE_ON_DOMAIN_UPDATE=0 \
+        RECREATE_MANAGED_INBOUNDS=0 \
+        SKIP_FIREWALL_UPDATE=1 \
+        STRICT_DOMAIN_CERT=1 \
+        REQUIRE_DOMAIN_ORIGIN=1 \
+        ./scripts/domain-cert.sh --auto
+      ) > "$domain_log" 2>&1; then
+        chmod 600 "$domain_log"
+        die "Domain certificate setup failed. Review the private log at ${domain_log}; existing proxy inbounds were not reapplied."
+      fi
+      chmod 600 "$domain_log"
+    fi
+
+    cd "$target"
+    set -a
+    # shellcheck disable=SC1091
+    . ./.env
+    set +a
+
+    if [ -z "${TLS_CERT_FILE:-}" ] && [ -s data/cert/domains/fullchain.pem ]; then
+      TLS_CERT_FILE="/root/cert/domains/fullchain.pem"
+      set_env_file_var .env TLS_CERT_FILE "$TLS_CERT_FILE"
+    fi
+    if [ -z "${TLS_KEY_FILE:-}" ] && [ -s data/cert/domains/privkey.pem ]; then
+      TLS_KEY_FILE="/root/cert/domains/privkey.pem"
+      set_env_file_var .env TLS_KEY_FILE "$TLS_KEY_FILE"
+    fi
+    [ -n "${TLS_CERT_FILE:-}" ] && [ -n "${TLS_KEY_FILE:-}" ] \
+      || die "Hysteria2 requires a trusted TLS certificate. Run: one-click.sh hy2 your-domain.example"
+    [ -n "${SERVER_ADDR:-}" ] || die "SERVER_ADDR is missing; configure a domain or server address first."
+
+    if [ -z "${TLS_SERVER_NAME:-}" ]; then
+      if [ -n "${DOMAIN_NAMES:-}" ]; then
+        TLS_SERVER_NAME="${DOMAIN_NAMES%%,*}"
+      else
+        TLS_SERVER_NAME="$SERVER_ADDR"
+      fi
+      set_env_file_var .env TLS_SERVER_NAME "$TLS_SERVER_NAME"
+    fi
+    XUI_CONTAINER="${XUI_CONTAINER:-3xui}"
+    docker inspect -f '{{.State.Running}}' "$XUI_CONTAINER" 2>/dev/null | grep -qx true \
+      || die "3x-ui container is not running; existing nodes were left unchanged."
+    docker exec "$XUI_CONTAINER" test -s "$TLS_CERT_FILE" >/dev/null 2>&1 \
+      || die "TLS certificate is not mounted/readable inside 3x-ui: $TLS_CERT_FILE"
+    docker exec "$XUI_CONTAINER" test -s "$TLS_KEY_FILE" >/dev/null 2>&1 \
+      || die "TLS private key is not mounted/readable inside 3x-ui: $TLS_KEY_FILE"
+
+    if ! RECREATE_MANAGED_INBOUNDS=0 ./scripts/apply-presets.sh --hysteria2-only; then
+      die "Hysteria2 inbound creation failed; existing inbounds were not recreated."
+    fi
+    ./scripts/open-ports.sh "${HYSTERIA_PORT:-$port}/udp"
+    if ! ./scripts/subscription.sh --refresh-only >/dev/null 2>&1; then
+      log "HY2 inbound is active, but subscription refresh did not finish; run scripts/subscription.sh later."
+    fi
+    log "Hysteria2 is ready. Existing inbounds were not recreated; UDP ${HYSTERIA_PORT:-$port} was opened."
+    return 0
+  done
+
+  if [ -z "${DOMAIN_NAMES:-}" ] && { [ -z "${TLS_CERT_FILE:-}" ] || [ -z "${TLS_KEY_FILE:-}" ]; }; then
+    die "A trusted TLS certificate is required. Use: one-click.sh hy2 your-domain.example"
+  fi
+  export ENABLE_HYSTERIA=1
+  export AUTO_ENABLE_TROJAN="${AUTO_ENABLE_TROJAN:-0}"
+  export ENABLE_TROJAN="${ENABLE_TROJAN:-0}"
+  log "No existing installation found; starting a fresh install with Hysteria2 enabled."
+  run_install
+}
+
 main() {
   local domain=""
   need_root
@@ -176,13 +317,28 @@ main() {
       run_update
       return
       ;;
+    hy2|hysteria2)
+      [ "$#" -le 2 ] || die "Usage: one-click.sh hy2 [domain]"
+      domain="${2:-}"
+      if [ -n "$domain" ]; then
+        [ -z "${DOMAIN_NAMES:-}" ] || die "Specify the domain only once."
+        export DOMAIN_NAMES="$domain"
+      fi
+      validate_domains
+      export ENABLE_HYSTERIA=1
+      export AUTO_ENABLE_TROJAN="${AUTO_ENABLE_TROJAN:-0}"
+      export ENABLE_TROJAN="${ENABLE_TROJAN:-0}"
+      configure_defaults
+      run_hysteria2
+      return
+      ;;
     amazon-global|amazon|amazon-node)
       configure_defaults
       run_amazon_global
       return
       ;;
     *)
-      [ "$#" -eq 1 ] || die "Usage: one-click.sh [domain]"
+      [ "$#" -eq 1 ] || die "Usage: one-click.sh [install|update|hy2 [domain]|amazon-global] [domain]"
       domain="$1"
       ;;
   esac
