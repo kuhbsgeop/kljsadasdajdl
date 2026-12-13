@@ -39,13 +39,12 @@ class XuiCaddyInsertionTests(unittest.TestCase):
 }
 
 :80 {
+    @notAcme not path /.well-known/acme-challenge/*
     handle /.well-known/acme-challenge/* {
         root * /usr/share/caddy
         file_server
     }
-    handle {
-        redir https://{host}{uri} 308
-    }
+    redir @notAcme https://{host}{uri} 308
 }
 
 :443 {

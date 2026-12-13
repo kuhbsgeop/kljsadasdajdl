@@ -364,14 +364,12 @@ write_caddyfile() {
 }
 
 :80 {
-		# ACME http-01 challenge is handled before the redirect fallback.
+		@notAcme not path /.well-known/acme-challenge/*
 		handle /.well-known/acme-challenge/* {
 			root * /usr/share/caddy
 			file_server
 		}
-		handle {
-			redir https://{host}{uri} 308
-		}
+		redir @notAcme https://{host}{uri} 308
 }
 
 :443 {
@@ -417,14 +415,12 @@ EOF
 		Referrer-Policy no-referrer
 		X-Frame-Options DENY
 	}
-	# ACME http-01 challenge is handled before the rejection fallback.
+	@notAcme not path /.well-known/acme-challenge/*
 	handle /.well-known/acme-challenge/* {
 		root * /usr/share/caddy
 		file_server
 	}
-	handle {
-		respond "HTTPS is required." 403
-	}
+	respond @notAcme "HTTPS is required." 403
 }
 EOF
   else
@@ -435,8 +431,8 @@ EOF
 		Referrer-Policy no-referrer
 		X-Frame-Options DENY
 	}
-	# ACME http-01 challenge is handled before the site fallback.
-	handle /.well-known/acme-challenge/* {
+	@acme path /.well-known/acme-challenge/*
+	handle @acme {
 		root * /usr/share/caddy
 		file_server
 	}
@@ -455,7 +451,8 @@ EOF
 		root * /usr/share/caddy
 		file_server
 	}
-	handle {
+	@siteFiles not path /.well-known/acme-challenge/* /subconverter/* /subconfig-api/* /sub/config/*.yaml /sub/config/*.yml
+	handle @siteFiles {
 		root * /usr/share/caddy
 		file_server
 	}

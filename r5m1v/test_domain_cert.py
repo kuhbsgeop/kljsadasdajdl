@@ -137,19 +137,20 @@ class DomainCertCaddyTests(unittest.TestCase):
         self.assertIn("handle /.well-known/acme-challenge/*", caddyfile)
         self.assertIn("root * /usr/share/caddy", caddyfile)
         self.assertIn("file_server", caddyfile)
-        self.assertIn("handle {", caddyfile)
-        self.assertIn("redir https://{host}{uri} 308", caddyfile)
+        self.assertIn("@notAcme not path /.well-known/acme-challenge/*", caddyfile)
+        self.assertIn("redir @notAcme https://{host}{uri} 308", caddyfile)
         self.assertLess(
             caddyfile.index("handle /.well-known/acme-challenge/*"),
-            caddyfile.index("redir https://{host}{uri} 308"),
+            caddyfile.index("redir @notAcme https://{host}{uri} 308"),
         )
 
     def test_http_only_site_keeps_acme_challenge_before_fallback_routes(self):
         caddyfile = self.render_caddyfile(0, "redirect", cert_present=False)
-        self.assertIn("handle {", caddyfile)
-        self.assertIn("handle /.well-known/acme-challenge/*", caddyfile)
+        self.assertIn("@siteFiles not path /.well-known/acme-challenge/*", caddyfile)
+        self.assertIn("@acme path /.well-known/acme-challenge/*", caddyfile)
+        self.assertIn("handle @acme", caddyfile)
         self.assertLess(
-            caddyfile.index("handle /.well-known/acme-challenge/*"),
+            caddyfile.index("@acme path /.well-known/acme-challenge/*"),
             caddyfile.index("handle_path /subconverter/*"),
         )
 
@@ -162,11 +163,11 @@ class DomainCertCaddyTests(unittest.TestCase):
     def test_http_reject_keeps_http01_challenge_reachable(self):
         caddyfile = self.render_caddyfile(0, "reject")
         self.assertIn("handle /.well-known/acme-challenge/*", caddyfile)
-        self.assertIn("handle {", caddyfile)
-        self.assertIn('respond "HTTPS is required." 403', caddyfile)
+        self.assertIn("@notAcme not path /.well-known/acme-challenge/*", caddyfile)
+        self.assertIn('respond @notAcme "HTTPS is required." 403', caddyfile)
         self.assertLess(
             caddyfile.index("handle /.well-known/acme-challenge/*"),
-            caddyfile.index('respond "HTTPS is required." 403'),
+            caddyfile.index('respond @notAcme "HTTPS is required." 403'),
         )
 
 
