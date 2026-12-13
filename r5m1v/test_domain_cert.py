@@ -10,7 +10,7 @@ SCRIPT = ROOT / "n6j0p" / "domain-cert.sh"
 
 
 class DomainCertCaddyTests(unittest.TestCase):
-    def render_caddyfile(self, https_enabled, http_mode):
+    def render_caddyfile(self, https_enabled, http_mode, cert_present=True):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             script_dir = root / "n6j0p"
@@ -25,8 +25,8 @@ class DomainCertCaddyTests(unittest.TestCase):
                         "DOMAIN_NAMES=example.com",
                         "PANEL_PORT=2053",
                         "WEB_BASE_PATH=panel",
-                        "TLS_CERT_FILE=/root/cert/domains/fullchain.pem",
-                        "TLS_KEY_FILE=/root/cert/domains/privkey.pem",
+                        "TLS_CERT_FILE=/root/cert/domains/fullchain.pem" if cert_present else "TLS_CERT_FILE=",
+                        "TLS_KEY_FILE=/root/cert/domains/privkey.pem" if cert_present else "TLS_KEY_FILE=",
                         f"HTTPS_SITE_ENABLE={https_enabled}",
                         f"HTTPS_HTTP_MODE={http_mode}",
                         "ENABLE_RUSTDESK=0",
@@ -137,10 +137,20 @@ class DomainCertCaddyTests(unittest.TestCase):
         self.assertIn("handle /.well-known/acme-challenge/*", caddyfile)
         self.assertIn("root * /usr/share/caddy", caddyfile)
         self.assertIn("file_server", caddyfile)
+        self.assertIn("route {", caddyfile)
         self.assertIn("redir https://{host}{uri} 308", caddyfile)
         self.assertLess(
             caddyfile.index("handle /.well-known/acme-challenge/*"),
             caddyfile.index("redir https://{host}{uri} 308"),
+        )
+
+    def test_http_only_site_keeps_acme_challenge_before_fallback_routes(self):
+        caddyfile = self.render_caddyfile(0, "redirect", cert_present=False)
+        self.assertIn("route {", caddyfile)
+        self.assertIn("handle /.well-known/acme-challenge/*", caddyfile)
+        self.assertLess(
+            caddyfile.index("handle /.well-known/acme-challenge/*"),
+            caddyfile.index("handle_path /subconverter/*"),
         )
 
     def test_domain_menu_defaults_to_preserving_existing_managed_inbounds(self):
@@ -152,6 +162,7 @@ class DomainCertCaddyTests(unittest.TestCase):
     def test_http_reject_keeps_http01_challenge_reachable(self):
         caddyfile = self.render_caddyfile(0, "reject")
         self.assertIn("handle /.well-known/acme-challenge/*", caddyfile)
+        self.assertIn("route {", caddyfile)
         self.assertIn('respond "HTTPS is required." 403', caddyfile)
         self.assertLess(
             caddyfile.index("handle /.well-known/acme-challenge/*"),
