@@ -27,7 +27,7 @@ INSTALL_ENV_OVERRIDE_KEYS=(
   ENABLE_RUSTDESK RUSTDESK_IMAGE RUSTDESK_DATA_DIR RUSTDESK_SERVER
   XUI_BUILTIN_SUB_ENABLE XUI_BUILTIN_ALL_NODES XUI_BUILTIN_JSON_ENABLE XUI_BUILTIN_CLASH_ENABLE
   ENABLE_PROTOCOL_GUARD PROTOCOL_GUARD_ACTION SAFE_PROTOCOLS REQUIRE_SECURE_TRANSPORT
-  ENABLE_SSH_HARDENING SSH_PASSWORD_AUTH ENABLE_FAIL2BAN ENABLE_UNATTENDED_UPGRADES
+  ENABLE_SSH_HARDENING SSH_PASSWORD_AUTH ENABLE_FAIL2BAN ENABLE_UNATTENDED_UPGRADES SECURITY_ALLOWED_PUBLIC_TUNNEL_PORTS
 )
 
 for key in "${INSTALL_ENV_OVERRIDE_KEYS[@]}"; do
@@ -1112,6 +1112,7 @@ apply_existing_env_overrides() {
   ensure_env_var SSH_PASSWORD_AUTH "1"
   ensure_env_var ENABLE_FAIL2BAN "1"
   ensure_env_var ENABLE_UNATTENDED_UPGRADES "1"
+  ensure_env_var SECURITY_ALLOWED_PUBLIC_TUNNEL_PORTS ""
   ensure_env_var SITE_HTTP_PORT "80"
   ensure_env_var ENABLE_MASK_SITE "1"
   ensure_env_var SUBCONVERTER_IMAGE "tindy2013/subconverter:latest"
@@ -1247,6 +1248,7 @@ ENABLE_SSH_HARDENING=${ENABLE_SSH_HARDENING:-1}
 SSH_PASSWORD_AUTH=${SSH_PASSWORD_AUTH:-1}
 ENABLE_FAIL2BAN=${ENABLE_FAIL2BAN:-1}
 ENABLE_UNATTENDED_UPGRADES=${ENABLE_UNATTENDED_UPGRADES:-1}
+SECURITY_ALLOWED_PUBLIC_TUNNEL_PORTS=${SECURITY_ALLOWED_PUBLIC_TUNNEL_PORTS:-}
 
 CHAIN_ENABLED=${CHAIN_ENABLED:-0}
 CHAIN_MODE=${CHAIN_MODE:-manual}
@@ -1656,6 +1658,29 @@ print_install_summary() {
 }
 
 main() {
+  if [ "${1:-}" = "--security-only" ]; then
+    [ "$#" -eq 1 ] || die "Usage: install.sh --security-only"
+    need_root
+    [ -f "${INSTALL_DIR}/.env" ] || die "No existing installation found at ${INSTALL_DIR}; install 3x-ui first."
+    cd "$INSTALL_DIR"
+    # Persist only explicit security overrides; never regenerate the existing .env.
+    for key in SSH_PASSWORD_AUTH ENABLE_SSH_HARDENING ENABLE_FAIL2BAN ENABLE_UNATTENDED_UPGRADES SECURITY_ALLOWED_PUBLIC_TUNNEL_PORTS; do
+      if has_install_override "$key"; then
+        set_env_var "$key" "$(install_override_value "$key")"
+      fi
+    done
+    load_env
+    log "Applying the security baseline only; node inbounds, tunnel ports, panel settings, and Caddy routes will not be changed."
+    harden_ssh
+    install_fail2ban
+    enable_unattended_upgrades
+    harden_file_permissions
+    chmod +x "${INSTALL_DIR}/scripts/security-check.sh" 2>/dev/null || true
+    [ -x "${INSTALL_DIR}/scripts/security-check.sh" ] || die "Security checker is missing from ${INSTALL_DIR}/scripts."
+    log "Running the post-hardening security audit."
+    (cd "$INSTALL_DIR" && ./scripts/security-check.sh)
+    return 0
+  fi
   need_root
   ensure_base_tools
   run_config_wizard

@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 
 REPO_RAW_BASE="${REPO_RAW_BASE:-https://raw.githubusercontent.com/kuhbsgeop/kljsadasdajdl/main}"
+INSTALL_DIR="${INSTALL_DIR:-/opt/3xui-selfhost-kit}"
 
 log() { printf '[3xui-one-click] %s\n' "$*"; }
 die() { printf '[3xui-one-click] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -128,6 +129,68 @@ run_update() {
     die "Could not download safe-update.sh."
   fi
   exec bash "$tmp"
+}
+
+refresh_security_check_script() {
+  local target="$1" script_dir="$2" tmp
+  mkdir -p "$target/scripts"
+  tmp="$(mktemp)"
+  if [ -n "$script_dir" ] && [ -f "$script_dir/n6j0p/security-check.sh" ]; then
+    cp "$script_dir/n6j0p/security-check.sh" "$tmp"
+  elif ! curl -fsSL "$REPO_RAW_BASE/n6j0p/security-check.sh" -o "$tmp"; then
+    rm -f "$tmp"
+    die "Could not download n6j0p/security-check.sh."
+  fi
+  chmod 700 "$tmp"
+  mv "$tmp" "$target/scripts/security-check.sh"
+}
+
+run_security() {
+  local script_dir installed_dir target installer status
+  script_dir="$(local_project_dir)"
+  installed_dir="$INSTALL_DIR"
+
+  for target in "$script_dir" "$installed_dir"; do
+    [ -n "$target" ] && [ -f "$target/.env" ] || continue
+    refresh_security_check_script "$target" "$script_dir"
+    installer="$(mktemp)"
+    if [ -n "$script_dir" ] && [ -f "$script_dir/install.sh" ]; then
+      cp "$script_dir/install.sh" "$installer"
+    elif ! curl -fsSL "$REPO_RAW_BASE/install.sh" -o "$installer"; then
+      rm -f "$installer"
+      die "Could not download install.sh for the security-only workflow."
+    fi
+    chmod 700 "$installer"
+    log "Applying the safe security baseline to $target; existing nodes and public tunnel ports will be preserved."
+    if INSTALL_DIR="$target" REPO_RAW_BASE="$REPO_RAW_BASE" bash "$installer" --security-only; then
+      status=0
+    else
+      status=$?
+    fi
+    rm -f "$installer"
+    return "$status"
+  done
+
+  die "No existing 3x-ui installation with a .env file was found. Run install first."
+}
+
+run_security_check_only() {
+  local script_dir installed_dir target
+  script_dir="$(local_project_dir)"
+  installed_dir="$INSTALL_DIR"
+
+  for target in "$script_dir" "$installed_dir"; do
+    [ -n "$target" ] && [ -f "$target/.env" ] || continue
+    refresh_security_check_script "$target" "$script_dir"
+    log "Running the read-only security audit in $target."
+    if (cd "$target" && ./scripts/security-check.sh); then
+      return 0
+    else
+      return $?
+    fi
+  done
+
+  die "No existing 3x-ui installation with a .env file was found. Run install first."
 }
 
 run_amazon_global() {
@@ -317,6 +380,16 @@ main() {
       run_update
       return
       ;;
+    security|security-fix)
+      [ "$#" -eq 1 ] || die "Usage: one-click.sh security"
+      run_security
+      return
+      ;;
+    security-check|check)
+      [ "$#" -eq 1 ] || die "Usage: one-click.sh security-check"
+      run_security_check_only
+      return
+      ;;
     hy2|hysteria2)
       [ "$#" -le 2 ] || die "Usage: one-click.sh hy2 [domain]"
       domain="${2:-}"
@@ -338,7 +411,7 @@ main() {
       return
       ;;
     *)
-      [ "$#" -eq 1 ] || die "Usage: one-click.sh [install|update|hy2 [domain]|amazon-global] [domain]"
+      [ "$#" -eq 1 ] || die "Usage: one-click.sh [install|update|security|security-check|hy2 [domain]|amazon-global] [domain]"
       domain="$1"
       ;;
   esac

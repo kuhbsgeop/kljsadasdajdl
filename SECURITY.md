@@ -6,4 +6,9 @@
 - 系统 SSH 默认开密码登录（方便手机客户端）；密码必须够强（随机 16 位以上），且 fail2ban 要开着。想更安全可设 `SSH_PASSWORD_AUTH=0` 关密码、只用密钥登录（先在第二个会话验证密钥登录），保留密钥回滚及主机控制台救援方式。
 - 不要为了清理规则批量重置防火墙；逐一核实 Xray、订阅、RustDesk、SSH 的监听端口以及双栈放行策略。
 - VPS 备份含有敏感凭据，限制权限为 root:root、600/700；不要将 `.env`、API 令牌或日志提交到仓库。
+- 已有服务器可用一条命令补做安全基线并立即审计：`curl -fsSL https://raw.githubusercontent.com/kuhbsgeop/kljsadasdajdl/main/one-click.sh | sudo env SECURITY_ALLOWED_PUBLIC_TUNNEL_PORTS=3333,6060 bash -s -- security`。此命令只处理 SSH 基线、fail2ban、自动安全更新、敏感文件权限并运行检查；不重建节点、不改面板账号、不关闭业务端口、不改 Caddy。
+- `one-click.sh security-check` 只运行只读检查，不做任何修复。
+- `SECURITY_ALLOWED_PUBLIC_TUNNEL_PORTS` 只将明确批准继续公开的转发端口标记为 INFO，不会关闭、保护或改变这些端口；公开的无认证转发仍可被互联网访问。
+- SSH 密码登录默认保留以避免锁死远程访问。只有在第二个会话成功验证密钥登录后，才设置 `SSH_PASSWORD_AUTH=0` 并重新运行 `one-click.sh security`。
+- 3x-ui 双因素认证需要用户用验证器扫描二维码并确认，不能由无人值守安装脚本替用户完成。
 

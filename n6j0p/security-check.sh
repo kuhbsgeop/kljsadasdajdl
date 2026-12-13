@@ -45,6 +45,18 @@ file_mode() {
   stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null || echo "unknown"
 }
 
+# Explicit allowlist for public tunnel ports that the operator intentionally keeps open.
+# This only changes the report classification; it never changes UFW or the tunnel listener.
+tunnel_port_is_allowlisted() {
+  local wanted="$1" raw item
+  raw="$(env_value SECURITY_ALLOWED_PUBLIC_TUNNEL_PORTS)"
+  [ -n "$raw" ] || return 1
+  while IFS= read -r item; do
+    [ "$item" = "$wanted" ] && return 0
+  done < <(printf '%s' "$raw" | tr ',，;； ' '\n')
+  return 1
+}
+
 # --- firewall state (captured once) ---
 UFW_AVAILABLE=0
 UFW_STATUS_TEXT=""
@@ -434,7 +446,11 @@ PYEOF
     case "$tlisten" in
       ""|"0.0.0.0"|"::")
         if ufw_allows_port "$tport" tcp || [ "$UFW_STATE" = "inactive" ]; then
-          warn "tunnels: tunnel on ${tlisten:-0.0.0.0}:${tport} is public and reachable (unauthenticated forwarder; anyone can use it)"
+          if tunnel_port_is_allowlisted "$tport"; then
+            info "tunnels: public tunnel on ${tlisten:-0.0.0.0}:${tport} is intentionally allowlisted; it remains publicly reachable"
+          else
+            warn "tunnels: tunnel on ${tlisten:-0.0.0.0}:${tport} is public and reachable (unauthenticated forwarder; anyone can use it)"
+          fi
           tunnel_found=1
         fi
         ;;

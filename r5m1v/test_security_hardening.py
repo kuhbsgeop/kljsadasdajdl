@@ -34,6 +34,7 @@ class SecurityHardeningTests(unittest.TestCase):
 
     def test_installer_calls_hardening_in_main(self):
         main_body = INSTALL.rsplit("main() {", 1)[1]
+        main_body = main_body.split("\n  need_root\n", 1)[1]
         for call in (
             "  harden_ssh",
             "  install_fail2ban",
@@ -223,6 +224,33 @@ class SecurityHardeningTests(unittest.TestCase):
     def test_manage_exposes_security_check(self):
         self.assertIn("security-check", MANAGE)
         self.assertIn("./scripts/security-check.sh", MANAGE)
+
+    def test_one_click_exposes_security_fix_and_read_only_audit(self):
+        self.assertIn("security|security-fix)", ONE_CLICK)
+        self.assertIn('bash "$installer" --security-only', ONE_CLICK)
+        self.assertIn("security-check|check)", ONE_CLICK)
+        self.assertIn("run_security_check_only", ONE_CLICK)
+
+    def test_existing_install_security_only_reuses_installer_hardening(self):
+        main_body = INSTALL.rsplit("main() {", 1)[1]
+        self.assertIn('"--security-only"', main_body)
+        for call in (
+            "    harden_ssh",
+            "    install_fail2ban",
+            "    enable_unattended_upgrades",
+            "    harden_file_permissions",
+            "./scripts/security-check.sh",
+        ):
+            with self.subTest(call=call):
+                self.assertIn(call, main_body)
+        self.assertLess(main_body.index("    harden_ssh"), main_body.index("./scripts/security-check.sh"))
+
+    def test_intentionally_public_tunnels_can_be_allowlisted_without_firewall_changes(self):
+        self.assertIn("SECURITY_ALLOWED_PUBLIC_TUNNEL_PORTS", INSTALL)
+        self.assertIn('ensure_env_var SECURITY_ALLOWED_PUBLIC_TUNNEL_PORTS ""', INSTALL)
+        self.assertIn("tunnel_port_is_allowlisted", SECURITY_CHECK_TEXT)
+        self.assertIn("intentionally allowlisted", SECURITY_CHECK_TEXT)
+        self.assertIn("it remains publicly reachable", SECURITY_CHECK_TEXT)
 
     def test_start_services_falls_back_to_docker_start(self):
         self.assertIn("compose_up_or_start", START_SERVICES)
