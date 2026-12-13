@@ -112,6 +112,11 @@ exit 0
         self.assertNotIn("restart", docker_log)
         self.assertIn("handle /.well-known/acme-challenge/*", rendered)
 
+    def test_caddyfile_update_preserves_single_file_bind_mount_inode(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn('cat "$tmp" > caddy/Caddyfile', source)
+        self.assertNotIn('mv "$tmp" caddy/Caddyfile', source)
+
     def test_invalid_caddyfile_is_rolled_back_without_reload(self):
         result, original, rendered, docker_log = self.run_caddy_only(fail_validate=True)
         self.assertNotEqual(result.returncode, 0)

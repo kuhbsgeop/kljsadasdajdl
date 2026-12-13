@@ -441,10 +441,9 @@ EOF
       if (!inserted) exit 1
     }
   ' caddy/Caddyfile > "$tmp"; then
-    chmod --reference=caddy/Caddyfile "$tmp" 2>/dev/null || chmod 644 "$tmp"
-    chown --reference=caddy/Caddyfile "$tmp" 2>/dev/null || true
-    mv "$tmp" caddy/Caddyfile
-    rm -f "$block"
+    # Caddyfile is a single-file bind mount; overwrite in place to preserve its inode.
+    cat "$tmp" > caddy/Caddyfile
+    rm -f "$tmp" "$block"
   else
     rm -f "$tmp" "$block"
     log "No HTTPS :443 TLS site found; refusing to insert the built-in subscription route."
