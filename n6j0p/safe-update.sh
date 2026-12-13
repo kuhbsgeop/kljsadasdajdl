@@ -74,6 +74,9 @@ sync_kit_files() {
     "scripts/mask-site.sh"
     "scripts/protocol-guard.sh"
     "scripts/security-check.sh"
+    "scripts/docker-supervisor.sh"
+    "scripts/docker-rc-service.sh"
+    "scripts/docker-rc-update.sh"
     "scripts/open-ports.sh"
     "scripts/amazon-global.sh"
     "scripts/amazon-global.py"
@@ -107,8 +110,23 @@ sync_kit_files() {
   echo
   echo "Syncing latest 3xui-selfhost-kit scripts..."
   if ! sync_kit_files; then
-    echo "Kit script sync failed; continuing with the existing local files."
+    echo "Kit script sync failed; continuing only if all required Docker updater files are already present."
   fi
+  for required in scripts/docker-supervisor.sh scripts/docker-rc-service.sh scripts/docker-rc-update.sh; do
+    if [ ! -s "$required" ] || [ ! -x "$required" ]; then
+      echo "Required Docker panel-updater compatibility file is missing: $required"
+      exit 1
+    fi
+  done
+  mkdir -p runtime/docker-init
+  if [ ! -f runtime/docker-init/x-ui ]; then
+    cat > runtime/docker-init/x-ui <<'INIT_EOF'
+#!/bin/sh
+# Placeholder required by the upstream Docker web updater's Alpine check.
+exit 0
+INIT_EOF
+  fi
+  chmod 700 runtime/docker-init runtime/docker-init/x-ui
   echo
   echo "Pulling latest official 3X-UI image..."
   docker compose pull 3xui
@@ -116,6 +134,20 @@ sync_kit_files() {
   echo "Starting/recreating 3X-UI..."
   docker compose up -d 3xui || docker start "${XUI_CONTAINER:-3xui}" || true
   sleep 8
+  container="${XUI_CONTAINER:-3xui}"
+  if ! docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null | grep -qx true; then
+    echo "3x-ui container is not running after the update; recent logs follow:"
+    docker logs --tail=100 "$container" 2>&1 || true
+    exit 1
+  fi
+  entrypoint="$(docker inspect -f '{{json .Config.Entrypoint}}' "$container" 2>/dev/null || true)"
+  if [[ "$entrypoint" != *3xui-supervisor* ]] || ! docker exec "$container" sh -c 'test -x /usr/local/bin/rc-service && test -x /usr/local/bin/rc-update && test -f /etc/init.d/x-ui'; then
+    echo "The new Docker updater compatibility layer was not applied; refusing to report success."
+    echo "Check compose.yaml, the runtime/docker-init mount, and the 3x-ui container logs."
+    docker logs --tail=100 "$container" 2>&1 || true
+    exit 1
+  fi
+  echo "Docker panel-update compatibility is active (no host Docker socket is mounted)."
   echo
   echo "Reconciling local hardening, domains, subscriptions, and protocols..."
   ./scripts/reconcile.sh

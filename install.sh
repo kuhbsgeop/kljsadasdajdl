@@ -536,6 +536,9 @@ download_project() {
     "scripts/mask-site.sh"
     "scripts/protocol-guard.sh"
     "scripts/security-check.sh"
+    "scripts/docker-supervisor.sh"
+    "scripts/docker-rc-service.sh"
+    "scripts/docker-rc-update.sh"
     "scripts/open-ports.sh"
     "scripts/amazon-global.sh"
     "scripts/amazon-global.py"
@@ -1313,8 +1316,24 @@ EOF
   set_env_var DOKODEMO_FORWARDS "${DOKODEMO_FORWARDS:-}"
 }
 
+prepare_docker_update_compat() {
+  local init_dir="${INSTALL_DIR}/runtime/docker-init"
+  mkdir -p "$init_dir"
+  if [ ! -f "${init_dir}/x-ui" ]; then
+    cat > "${init_dir}/x-ui" <<'EOF'
+#!/bin/sh
+# Placeholder required by the upstream Docker web updater's Alpine check.
+# The mounted rc-service shim delegates lifecycle control to PID 1.
+exit 0
+EOF
+  fi
+  chmod 700 "$init_dir"
+  chmod 700 "${init_dir}/x-ui"
+}
+
 compose_up() {
   cd "$INSTALL_DIR"
+  prepare_docker_update_compat
   remove_orphan_compose_containers
   log "Pulling latest official 3x-ui image and starting service."
   docker compose pull 3xui

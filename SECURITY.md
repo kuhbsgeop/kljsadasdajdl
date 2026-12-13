@@ -11,4 +11,5 @@
 - `SECURITY_ALLOWED_PUBLIC_TUNNEL_PORTS` 只将明确批准继续公开的转发端口标记为 INFO，不会关闭、保护或改变这些端口；公开的无认证转发仍可被互联网访问。
 - SSH 密码登录默认保留以避免锁死远程访问。只有在第二个会话成功验证密钥登录后，才设置 `SSH_PASSWORD_AUTH=0` 并重新运行 `one-click.sh security`。
 - 3x-ui 双因素认证需要用户用验证器扫描二维码并确认，不能由无人值守安装脚本替用户完成。
+- Docker 容器内的面板更新兼容层只允许对 x-ui 子进程执行 stop/start/restart；不挂载 Docker socket，不向面板容器开放主机 Docker 控制权限。更新容器镜像仍由 VPS 主机上的 `safe-update.sh` 执行。
 

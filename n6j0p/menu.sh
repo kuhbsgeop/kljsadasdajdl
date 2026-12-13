@@ -327,7 +327,7 @@ show_header() {
   echo "${green} 4. 修改面板设置【用户名密码、登录端口、根路径、监听IP】${plain}"
   echo "${green} 5. 套用协议预设【VLESS Reality、Hysteria2、Trojan、SS、链式代理】${plain}"
   echo "${green} 6. 启动、停止、重启 3x-ui${plain}"
-  echo "${green} 7. 安全更新官方 3x-ui 镜像【后台执行并自动修复配置】${plain}"
+  echo "${green} 7. 安全更新官方 3x-ui 镜像【同时启用面板内更新】${plain}"
   echo "${green} 8. 备份数据库和 .env 配置${plain}"
   echo "${green} 9. 查看 3x-ui 日志${plain}"
   echo "${green}10. 管理 Acme 申请域名证书【支持多域名 / 自动续期】${plain}"

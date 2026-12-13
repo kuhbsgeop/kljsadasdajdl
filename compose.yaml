@@ -80,12 +80,19 @@ services:
       - ./data/db:/etc/x-ui
       - ./data/cert:/root/cert
       - ./data/backups:/backups
+      # OpenRC compatibility for the official web updater. This controls only
+      # the panel child process; the host Docker socket is deliberately absent.
+      - ./scripts/docker-supervisor.sh:/usr/local/bin/3xui-supervisor:ro
+      - ./scripts/docker-rc-service.sh:/usr/local/bin/rc-service:ro
+      - ./scripts/docker-rc-update.sh:/usr/local/bin/rc-update:ro
+      - ./runtime/docker-init:/etc/init.d
     environment:
       XRAY_VMESS_AEAD_FORCED: "false"
       XUI_ENABLE_FAIL2BAN: "true"
       XUI_LOG_LEVEL: ${XUI_LOG_LEVEL:-info}
       XUI_PORT: ${PANEL_PORT:-2053}
       XUI_INIT_WEB_BASE_PATH: "/${WEB_BASE_PATH:-panel}"
+    entrypoint: ["/usr/local/bin/3xui-supervisor"]
     ulimits:
       core: 0
     restart: unless-stopped
