@@ -542,10 +542,23 @@ issue_cert() {
   install_acme
   acme="$(acme_bin)"
   email="${ACME_EMAIL:-admin@${primary}}"
+  # acme.sh 3.1.x may pass empty optional headers to curl after a failed
+  # challenge poll. Its supported wget transport avoids malformed curl retries.
+  export ACME_USE_WGET=1
+
 
   IFS=',' read -r -a domain_parts <<< "$domains"
   for d in "${domain_parts[@]}"; do
     [ -n "$d" ] && domain_args+=(-d "$d")
+  done
+
+  for d in "${domain_parts[@]}"; do
+    [ -n "$d" ] || continue
+    local aaaa_for_domain
+    aaaa_for_domain="$(resolve_domain_aaaa "$d" || true)"
+    if [ -n "$aaaa_for_domain" ]; then
+      log "IPv6 validation is enabled for ${d}. The VPS firewall and provider/cloud firewall must allow inbound IPv6 TCP ${SITE_HTTP_PORT:-80}; otherwise HTTP-01 validation may fail even when IPv4 works."
+    fi
   done
 
   mkdir -p data/cert/domains

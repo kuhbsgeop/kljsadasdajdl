@@ -128,6 +128,12 @@ class DomainCertCaddyTests(unittest.TestCase):
         self.assertIn('stale/mismatched AAAA record', check)
         self.assertIn('Remove the stale AAAA', check)
 
+    def test_acme_uses_wget_and_warns_about_external_ipv6_ingress(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        issue = source.split("issue_cert() {", 1)[1].split("\\n}", 1)[0]
+        self.assertIn("export ACME_USE_WGET=1", issue)
+        self.assertIn("provider/cloud firewall must allow inbound IPv6 TCP", issue)
+
     def test_secure_panel_skips_restart_when_already_local(self):
         source = SCRIPT.read_text(encoding="utf-8")
         secure = source.split("secure_panel_for_https() {", 1)[1].split("\n}", 1)[0]
