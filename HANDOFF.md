@@ -44,12 +44,16 @@ Trojan（WS + TLS）是备用：默认仍可生成，供不支持 Reality 的客
 
 ## 订阅运行方式
 
+HY2 逐节点备用客户端必须通过 3X-UI 专用 clients/add API 创建并绑定到 HY2 入站，再从 inbounds/list 实时回读核验；新版 3X-UI 的 inbounds/update 不会保存 settings.clients 的修改。
+
 - `/sub/` 是普通用户入口：先刷新当前 3X-UI 入站链接，再自动生成 Clash 3.5 短订阅。
 - 直连订阅地址为 `/subscriptions/<SUBSCRIPTION_TOKEN>.b64`，令牌只保存在服务器 `.env` 文件中。
 - 域名节点模式会把每一组完整生成的链接映射回 `SERVER_ALIASES`，不得再次展开已分组列表；十域名、双协议部署应发布 20 个节点，而不是 200 个。
 - 公共刷新接口不接收输入，并受 `PUBLIC_LINK_REFRESH_INTERVAL` 限流（默认 60 秒）；配置编辑和转发管理继续使用 `SUB_CONFIG_ADMIN_TOKEN` 保护。
 
 ## Clash 路由、地区组与 DNS
+
+- 3.5.yaml 会动态识别当前 VPS 的公网 IPv4/IPv6，并将 SERVER_ADDR、DOMAIN_NAMES、SERVER_ALIASES、TLS_SERVER_NAME 中的节点/管理域名作为端点例外；IP 与域名 DIRECT 规则放在用户规则前，域名同步进入 dns.fake-ip-filter。没有固定写死某台 VPS 的地址，迁移或换 IP 后重新运行规则脚本即可更新。
 
 - `scripts/upgrade-clash-rules.py` 在安装、订阅刷新、协调更新和每日维护时管理 `3.5.yaml` 的 CN/GFW 规则及 geodata；先备份，再原子替换；下载失败时保留最后一次有效规则数据，不重启 Xray。
 - 默认 `CN_TRAFFIC_MODE=direct`：`RULE-SET,kit-cn`、`GEOSITE,cn`、`DOMAIN-SUFFIX,cn` 和 `GEOIP,CN` 都走 `DIRECT`，中国大陆目的流量不会经过代理节点。`CN_TRAFFIC_MODE=reject` 是可选严格模式，会拒绝访问中国大陆目的 IP/域名，可能导致国内 App、支付、地图和 CDN 不可用。它只影响客户端访问的目的地，不会阻止中国大陆用户连接 VPS。

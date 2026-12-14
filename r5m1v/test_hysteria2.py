@@ -35,6 +35,22 @@ class Hysteria2OnlyTests(unittest.TestCase):
         self.assertIn("obfs-password=", branch)
         self.assertIn("finalmask", branch)
 
+    def test_hy2_backup_clients_use_dedicated_client_api_and_live_verification(self):
+        source = (ROOT / "n6j0p" / "apply-presets.sh").read_text(encoding="utf-8")
+        branch = source.split("sync_hysteria2_backup_clients() {", 1)[1].split(
+            "\n}\n\nwrite_trojan_per_domain", 1
+        )[0]
+        self.assertIn('/panel/api/clients/add', branch)
+        self.assertIn('/panel/api/clients/update/', branch)
+        self.assertIn("inboundIds", branch)
+        self.assertIn("backup_xui_database", branch)
+        self.assertIn("duplicate_specs", branch)
+        self.assertIn("invalid_auths", branch)
+        self.assertIn("metadata_mismatch", branch)
+        self.assertIn("disabled_count", branch)
+        self.assertIn("live read-back", branch)
+        self.assertNotIn('api_post_json "/panel/api/inbounds/update/', branch)
+
     def test_subscription_refresh_only_skips_container_rebuild(self):
         source = (ROOT / "n6j0p" / "subscription.sh").read_text(encoding="utf-8")
         branch = source.split('if [ "${1:-}" = "--refresh-only" ]; then', 1)[1].split(

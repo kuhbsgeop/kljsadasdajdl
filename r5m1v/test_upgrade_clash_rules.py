@@ -47,6 +47,68 @@ class UpgradeClashRulesTests(unittest.TestCase):
         self.assertIn("RULE-SET,kit-gfw,🚀 节点选择", text)
         self.assertNotIn("__REGION_", text)
 
+    def test_vps_ip_and_domains_are_direct_and_fake_ip_excluded(self):
+        env = {
+            "SERVER_ADDR": "45.77.222.81",
+            "DOMAIN_NAMES": "node.example.com,panel.example.net",
+            "TLS_SERVER_NAME": "panel.example.net",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            text = rules.patch_config_text(BASE_CONFIG, None, Path(tmp), env)
+        ip_rule = "IP-CIDR,45.77.222.81/32,DIRECT,no-resolve"
+        self.assertIn(ip_rule, text)
+        self.assertIn("DOMAIN,node.example.com,DIRECT", text)
+        self.assertIn("DOMAIN,panel.example.net,DIRECT", text)
+        self.assertIn("fake-ip-filter:", text)
+        self.assertIn("    - 'node.example.com'", text)
+        self.assertLess(text.index(ip_rule), text.index("DOMAIN,custom.example,🚀 节点选择"))
+
+    def test_vps_endpoint_rules_are_idempotent_and_replace_stale_ip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = rules.patch_config_text(
+                BASE_CONFIG, None, Path(tmp),
+                {"SERVER_ADDR": "45.77.222.81", "DOMAIN_NAMES": "node.example.com"},
+            )
+            refreshed = rules.patch_config_text(
+                first, None, Path(tmp),
+                {"SERVER_ADDR": "64.176.217.1", "DOMAIN_NAMES": "node.example.com"},
+            )
+            repeated = rules.patch_config_text(
+                refreshed, None, Path(tmp),
+                {"SERVER_ADDR": "64.176.217.1", "DOMAIN_NAMES": "node.example.com"},
+            )
+        self.assertNotIn("IP-CIDR,45.77.222.81/32,DIRECT,no-resolve", refreshed)
+        self.assertIn("IP-CIDR,64.176.217.1/32,DIRECT,no-resolve", refreshed)
+        self.assertEqual(refreshed, repeated)
+
+    def test_fake_ip_filter_preserves_user_entries(self):
+        config = BASE_CONFIG.replace(
+            "  nameserver:\n",
+            "  fake-ip-filter:\n    - '*.lan'\n  nameserver:\n",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            text = rules.patch_config_text(
+                config, None, Path(tmp),
+                {"SERVER_ADDR": "panel.example.com"},
+            )
+        self.assertIn("    - '*.lan'", text)
+        self.assertIn("    - 'panel.example.com'", text)
+
+    def test_real_35_template_gets_dynamic_endpoint_rules_idempotently(self):
+        template = (ROOT / "k4q8c" / "sub" / "config" / "3.5.yaml").read_text(encoding="utf-8")
+        env = {
+            "SERVER_ADDR": "45.77.222.81",
+            "DOMAIN_NAMES": "fsdfsfsdfxcvxvg.heubhkldhuu.shop",
+            "TLS_SERVER_NAME": "fsdfsfsdfxcvxvg.heubhkldhuu.shop",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            first = rules.patch_config_text(template, None, Path(tmp), env)
+            second = rules.patch_config_text(first, None, Path(tmp), env)
+        self.assertIn("IP-CIDR,45.77.222.81/32,DIRECT,no-resolve", first)
+        self.assertIn("DOMAIN,fsdfsfsdfxcvxvg.heubhkldhuu.shop,DIRECT", first)
+        self.assertIn("    - 'fsdfsfsdfxcvxvg.heubhkldhuu.shop'", first)
+        self.assertEqual(first, second)
+
     def test_user_rules_keep_priority_and_exact_duplicates_are_removed(self):
         with tempfile.TemporaryDirectory() as tmp:
             first = rules.patch_config_text(BASE_CONFIG, None, Path(tmp))

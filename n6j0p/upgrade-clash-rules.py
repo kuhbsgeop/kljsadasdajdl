@@ -11,10 +11,12 @@ import argparse
 import datetime as dt
 import fcntl
 import ipaddress
+import json
 import os
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 import urllib.error
 import urllib.request
@@ -29,6 +31,14 @@ UPSTREAMS = {
 }
 TOP_KEY = re.compile(r"^[A-Za-z0-9_-]+:\s*(?:#.*)?$")
 RULE_GFW = "RULE-SET,kit-gfw,🚀 节点选择"
+VPS_RULE_BEGIN = "# BEGIN 3xui-selfhost-kit managed VPS endpoint bypass"
+VPS_RULE_END = "# END 3xui-selfhost-kit managed VPS endpoint bypass"
+FAKE_IP_BEGIN = "    # BEGIN 3xui-selfhost-kit managed VPS endpoint fake-ip filter"
+FAKE_IP_END = "    # END 3xui-selfhost-kit managed VPS endpoint fake-ip filter"
+DOMAIN_HOST_RE = re.compile(
+    r"(?i)^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+)
 
 
 def log(message: str) -> None:
@@ -53,6 +63,146 @@ def load_env(path: Path) -> dict[str, str]:
 
 def first_value(value: str) -> str:
     return value.split(",", 1)[0].strip()
+
+
+def split_env_values(*values: str) -> list[str]:
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        for item in re.split(r"[,;，；\s]+", value or ""):
+            item = item.strip().strip("[]").rstrip(".")
+            if item and item not in seen:
+                seen.add(item)
+                result.append(item)
+    return result
+
+
+def endpoint_hosts(env: dict[str, str]) -> list[str]:
+    hosts: list[str] = []
+    seen: set[str] = set()
+    for value in split_env_values(
+        env.get("SERVER_ADDR", ""),
+        env.get("DOMAIN_NAMES", ""),
+        env.get("SERVER_ALIASES", ""),
+        env.get("TLS_SERVER_NAME", ""),
+    ):
+        candidate = value
+        if "://" in candidate:
+            candidate = candidate.split("://", 1)[1].split("/", 1)[0]
+        if candidate.count(":") == 1 and candidate.rsplit(":", 1)[1].isdigit():
+            candidate = candidate.rsplit(":", 1)[0]
+        try:
+            ipaddress.ip_address(candidate)
+            continue
+        except ValueError:
+            pass
+        candidate = candidate.lower().rstrip(".")
+        if DOMAIN_HOST_RE.fullmatch(candidate) and candidate not in seen:
+            seen.add(candidate)
+            hosts.append(candidate)
+    return hosts
+
+
+def _public_ip(value: str, version: int | None = None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        address = ipaddress.ip_address(value.strip())
+    except ValueError:
+        return None
+    if not address.is_global or (version is not None and address.version != version):
+        return None
+    return address
+
+
+def endpoint_ips(env: dict[str, str]) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    addresses: dict[str, ipaddress.IPv4Address | ipaddress.IPv6Address] = {}
+    for key, version in (
+        ("PUBLIC_IPV4", 4),
+        ("SERVER_PUBLIC_IPV4", 4),
+        ("PUBLIC_IPV6", 6),
+        ("SERVER_PUBLIC_IPV6", 6),
+        ("SERVER_ADDR", None),
+    ):
+        for value in split_env_values(env.get(key, "")):
+            address = _public_ip(value, version)
+            if address is not None:
+                addresses[str(address)] = address
+    return sorted(addresses.values(), key=lambda item: (item.version, int(item)))
+
+
+def local_route_ip(version: int) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Prefer the source address selected by this VPS's default route."""
+    if shutil.which("ip") is None:
+        return None
+    destination = "1.1.1.1" if version == 4 else "2606:4700:4700::1111"
+    command = ["ip", f"-{version}", "-j", "route", "get", destination]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=3, check=True)
+        routes = json.loads(result.stdout)
+        for route in routes if isinstance(routes, list) else []:
+            address = _public_ip(str(route.get("prefsrc") or route.get("src") or ""), version)
+            if address is not None:
+                return address
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, json.JSONDecodeError):
+        return None
+    return None
+
+
+def discover_public_endpoint_ips(env: dict[str, str]) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Resolve this VPS's public address without assuming a fixed IP or domain."""
+    addresses = endpoint_ips(env)
+    if not endpoint_hosts(env):
+        return addresses
+    found_versions = {address.version for address in addresses}
+    sources = {
+        4: ("https://api.ipify.org", "https://checkip.amazonaws.com"),
+        6: ("https://api6.ipify.org", "https://v6.ident.me"),
+    }
+    for version, urls in sources.items():
+        if version in found_versions:
+            continue
+        local_address = local_route_ip(version)
+        if local_address is not None:
+            addresses.append(local_address)
+            found_versions.add(version)
+            continue
+        for url in urls:
+            try:
+                request = urllib.request.Request(
+                    url,
+                    headers={"User-Agent": "3xui-selfhost-kit-endpoint-discovery/1.0"},
+                )
+                with urllib.request.urlopen(request, timeout=3) as response:
+                    candidate = response.read(128).decode("ascii", errors="ignore").strip()
+                address = _public_ip(candidate, version)
+                if address is not None:
+                    addresses.append(address)
+                    found_versions.add(version)
+                    break
+            except (OSError, urllib.error.URLError, UnicodeError, ValueError):
+                continue
+    return sorted({str(address): address for address in addresses}.values(), key=lambda item: (item.version, int(item)))
+
+
+def endpoint_rule_entries(env: dict[str, str]) -> tuple[list[str], list[str]]:
+    hosts = endpoint_hosts(env)
+    rules: list[str] = []
+    for address in endpoint_ips(env):
+        if address.version == 4:
+            rules.append(f"IP-CIDR,{address}/32,DIRECT,no-resolve")
+        else:
+            rules.append(f"IP-CIDR6,{address}/128,DIRECT,no-resolve")
+    rules.extend(f"DOMAIN,{host},DIRECT" for host in hosts)
+    return hosts, rules
+
+
+def remove_marked_block(lines: list[str], begin: str, end: str) -> list[str]:
+    starts = [index for index, line in enumerate(lines) if line.strip() == begin.strip()]
+    ends = [index for index, line in enumerate(lines) if line.strip() == end.strip()]
+    if not starts and not ends:
+        return lines
+    if len(starts) != 1 or len(ends) != 1 or ends[0] < starts[0]:
+        raise ValueError(f"malformed managed block markers: {begin}")
+    return lines[:starts[0]] + lines[ends[0] + 1:]
 
 
 def public_base_url(env: dict[str, str]) -> str | None:
@@ -247,7 +397,67 @@ def upsert_dns_policy(lines: list[str], dns_listen: str, allow_lan: str) -> list
     return lines
 
 
-def patch_rules(lines: list[str], cn_target: str) -> list[str]:
+def fake_ip_filter_hosts(lines: list[str]) -> set[str]:
+    dns_start, dns_end = find_top_block(lines, "dns")
+    if dns_start is None or dns_end is None:
+        return set()
+    start = next(
+        (i for i in range(dns_start + 1, dns_end) if lines[i].strip() == "fake-ip-filter:"),
+        None,
+    )
+    if start is None:
+        return set()
+    end = next(
+        (i for i in range(start + 1, dns_end) if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[i])),
+        dns_end,
+    )
+    result: set[str] = set()
+    for line in lines[start + 1:end]:
+        stripped = line.strip()
+        if stripped.startswith("- "):
+            value = stripped[2:].split("#", 1)[0].strip().strip("'\"")
+            if value:
+                result.add(value.lower())
+    return result
+
+
+def upsert_fake_ip_filter(lines: list[str], hosts: list[str]) -> list[str]:
+    dns_start, dns_end = find_top_block(lines, "dns")
+    if dns_start is None or dns_end is None:
+        return lines
+    start = next(
+        (i for i in range(dns_start + 1, dns_end) if lines[i].strip() == "fake-ip-filter:"),
+        None,
+    )
+    if start is None:
+        if not hosts:
+            return lines
+        block = ["  fake-ip-filter:", FAKE_IP_BEGIN]
+        block.extend(f"    - '{host}'" for host in hosts)
+        block.append(FAKE_IP_END)
+        lines[dns_end:dns_end] = block
+        return lines
+
+    end = next(
+        (i for i in range(start + 1, dns_end) if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[i])),
+        dns_end,
+    )
+    block = remove_marked_block(lines[start + 1:end], FAKE_IP_BEGIN, FAKE_IP_END)
+    existing: set[str] = set()
+    for line in block:
+        stripped = line.strip()
+        if stripped.startswith("- "):
+            value = stripped[2:].split("#", 1)[0].strip().strip("'\"")
+            if value:
+                existing.add(value.lower())
+    additions = [host for host in hosts if host not in existing]
+    if additions:
+        block.extend([FAKE_IP_BEGIN, *(f"    - '{host}'" for host in additions), FAKE_IP_END])
+    lines[start + 1:end] = block
+    return lines
+
+
+def patch_rules(lines: list[str], cn_target: str, endpoint_rules: list[str] | None = None) -> list[str]:
     start, end = find_top_block(lines, "rules")
     if start is None or end is None:
         raise ValueError("3.5.yaml has no top-level rules: block")
@@ -262,7 +472,7 @@ def patch_rules(lines: list[str], cn_target: str) -> list[str]:
                 ("GEOIP", "CN"),
             )
         )
-    body = lines[start + 1:end]
+    body = remove_marked_block(lines[start + 1:end], VPS_RULE_BEGIN, VPS_RULE_END)
     filtered: list[str] = []
     seen: set[str] = set()
     for line in body:
@@ -277,6 +487,12 @@ def patch_rules(lines: list[str], cn_target: str) -> list[str]:
                 continue
             seen.add(rule)
         filtered.append(line)
+    endpoint_block: list[str] = []
+    if endpoint_rules:
+        endpoint_block = [VPS_RULE_BEGIN]
+        endpoint_block.extend(f"  - {rule}" for rule in endpoint_rules)
+        endpoint_block.append(VPS_RULE_END)
+    filtered = endpoint_block + filtered
     match_index = next(
         (i for i, line in enumerate(filtered) if line.strip().startswith("- MATCH,")),
         len(filtered),
@@ -303,6 +519,7 @@ def patch_config_text(
     if cn_mode not in {"direct", "reject"}:
         raise ValueError("CN_TRAFFIC_MODE must be 'direct' or 'reject'")
     cn_target = "🎯 全球直连" if cn_mode == "direct" else "REJECT"
+    hosts, endpoint_rules = endpoint_rule_entries(env)
     allow_lan, dns_listen = dns_settings(env)
     lines = text.splitlines()
     lines = upsert_top_scalar(lines, "ipv6", "false")
@@ -314,8 +531,9 @@ def patch_config_text(
     geosite_url = f"{base_url}/geosite.dat" if base_url and (rules_dir / "geosite.dat").is_file() else UPSTREAMS["geosite.dat"]
     lines = upsert_top_block(lines, "geox-url", {"geoip": f'"{geoip_url}"', "geosite": f'"{geosite_url}"'})
     lines = upsert_dns_policy(lines, dns_listen, allow_lan)
+    lines = upsert_fake_ip_filter(lines, hosts)
     lines = upsert_rule_providers(lines, base_url, rules_dir)
-    lines = patch_rules(lines, cn_target)
+    lines = patch_rules(lines, cn_target, endpoint_rules)
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -414,11 +632,19 @@ def check_config(text: str, rules_dir: Path, env: dict[str, str] | None = None) 
     if cn_mode not in {"direct", "reject"}:
         return ["CN_TRAFFIC_MODE must be 'direct' or 'reject'"]
     cn_target = "🎯 全球直连" if cn_mode == "direct" else "REJECT"
+    hosts, endpoint_rules = endpoint_rule_entries(env)
     try:
         allow_lan, dns_listen = dns_settings(env)
     except ValueError as exc:
         return [str(exc)]
     errors: list[str] = []
+    for rule in endpoint_rules:
+        if f"- {rule}" not in text:
+            errors.append(f"missing managed VPS endpoint bypass rule: {rule}")
+    configured_fake_ip_hosts = fake_ip_filter_hosts(text.splitlines())
+    for host in hosts:
+        if host not in configured_fake_ip_hosts:
+            errors.append(f"missing VPS endpoint in dns.fake-ip-filter: {host}")
     for required in (
         "ipv6: false",
         f"allow-lan: {allow_lan}",
@@ -487,6 +713,15 @@ def main() -> int:
     target = Path(args.target)
     rules_dir = Path(args.rules_dir)
     env = load_env(ROOT / ".env")
+    env.update(os.environ)
+    for address in discover_public_endpoint_ips(env):
+        key = "PUBLIC_IPV4" if address.version == 4 else "PUBLIC_IPV6"
+        env.setdefault(key, str(address))
+    endpoint_domains, endpoint_rules = endpoint_rule_entries(env)
+    if endpoint_rules:
+        log("VPS endpoint bypass: " + ", ".join(endpoint_rules))
+        if endpoint_domains and not any(rule.startswith(("IP-CIDR,", "IP-CIDR6,")) for rule in endpoint_rules):
+            log("WARNING: public VPS IP discovery failed; domain bypass is active, but no IP-CIDR exception was added.")
     base_url = args.base_url.strip().rstrip("/") or public_base_url(env)
 
     if args.refresh:
