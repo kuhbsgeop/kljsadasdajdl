@@ -133,6 +133,8 @@ class OneClickTests(unittest.TestCase):
         self.assertIn('verify_local_panel "$target"', hy2)
         self.assertEqual(hy2.count('verify_local_panel "$target"'), 2)
         self.assertIn('RECREATE_MANAGED_INBOUNDS=0 ./scripts/apply-presets.sh --hysteria2-only', hy2)
+        self.assertIn('./scripts/apply-presets.sh --cleanup-https-reality-443', hy2)
+        self.assertLess(hy2.index('--cleanup-https-reality-443'), hy2.index('--hysteria2-only'))
         self.assertNotIn('docker restart "$XUI_CONTAINER"', hy2)
         self.assertNotIn('docker compose up', hy2)
 

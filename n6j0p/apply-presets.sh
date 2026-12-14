@@ -2499,6 +2499,40 @@ run_hysteria2_only() {
   echo "Panel-rendered links saved to runtime/panel-all-links.txt"
 }
 
+cleanup_https_reality_443() {
+  [ "${HTTPS_SITE_ENABLE:-0}" = "1" ] || return 0
+  [ "${REALITY_PORT:-443}" != "443" ] || return 0
+  local ids id response changed=0
+  wait_api
+  ids="$(api_get "/panel/api/inbounds/list" | jq -r '.obj[]? | select(.remark == "auto-vless-reality-443" and .protocol == "vless") | .id')"
+  if [ -z "$ids" ]; then
+    echo "No legacy HTTPS-conflicting REALITY inbound on TCP 443."
+    return 0
+  fi
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    response="$(api_post_form "/panel/api/inbounds/del/$id")"
+    printf '%s' "$response" | jq -e '.success == true' >/dev/null || {
+      echo "Could not remove legacy managed REALITY inbound on TCP 443; HTTPS listener conflict remains." >&2
+      return 1
+    }
+    changed=1
+  done <<< "$ids"
+  if [ "$changed" = "1" ]; then
+    response="$(api_post_form "/panel/api/server/restartXrayService")"
+    printf '%s' "$response" | jq -e '.success == true' >/dev/null || {
+      echo "Legacy inbound removed, but Xray restart was not confirmed." >&2
+      return 1
+    }
+    echo "Removed legacy managed REALITY inbound from TCP 443; HTTPS now owns the web TLS listener."
+  fi
+}
+
+if [ "${1:-}" = "--cleanup-https-reality-443" ]; then
+  cleanup_https_reality_443
+  exit $?
+fi
+
 if [ "${1:-}" = "--hysteria2-only" ]; then
   run_hysteria2_only
   exit $?
