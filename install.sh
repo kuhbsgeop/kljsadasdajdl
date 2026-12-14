@@ -302,6 +302,9 @@ ensure_base_tools() {
     log "Installing base tools: ${missing[*]}"
     install_pkg "${missing[@]}"
   fi
+  if ! command -v logrotate >/dev/null 2>&1; then
+    install_pkg logrotate || log "WARNING: logrotate could not be installed."
+  fi
   command -v sed >/dev/null 2>&1 || die "sed is missing."
   command -v awk >/dev/null 2>&1 || die "awk is missing."
 }
@@ -601,6 +604,8 @@ download_project() {
     "scripts/safe-update.sh"
     "scripts/auto-maintenance.sh"
     "scripts/host-health.sh"
+    "scripts/host-cleanup.sh"
+    "scripts/cleanup-backups.py"
     "scripts/upgrade-clash-rules.py"
     "scripts/subconfig-api.py"
     "scripts/sync_rules_names.py"
@@ -1801,6 +1806,7 @@ main() {
   install_cli_shortcut
   write_env
   load_env
+  (cd "$INSTALL_DIR" && ./scripts/host-cleanup.sh --install) || log "WARNING: automatic housekeeping not fully configured."
   validate_server_aliases
   generate_mask_site
   configure_firewall_ports

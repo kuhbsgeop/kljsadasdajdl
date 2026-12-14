@@ -14,6 +14,8 @@ cd "$ROOT_DIR"
 
 mkdir -p runtime data/backups
 chmod 700 runtime data/backups
+exec 9>runtime/auto-maintenance.lock
+flock -n 9 || { echo "Another maintenance/update is active; retry later." >&2; exit 1; }
 
 ts="$(date +%Y%m%d-%H%M%S)"
 log_file="$ROOT_DIR/runtime/safe-update.log"
@@ -94,6 +96,8 @@ sync_kit_files() {
     "scripts/safe-update.sh"
     "scripts/auto-maintenance.sh"
     "scripts/host-health.sh"
+    "scripts/host-cleanup.sh"
+    "scripts/cleanup-backups.py"
     "scripts/upgrade-clash-rules.py"
     "scripts/subconfig-api.py"
     "scripts/sync_rules_names.py"
@@ -132,6 +136,7 @@ sync_kit_files() {
     fi
   done
   ./scripts/host-health.sh --install || echo "WARNING: host resource protection not fully configured."
+  ./scripts/host-cleanup.sh --install || echo "WARNING: automatic housekeeping not fully configured."
   mkdir -p runtime/docker-init
   if [ ! -f runtime/docker-init/x-ui ]; then
     cat > runtime/docker-init/x-ui <<'INIT_EOF'
