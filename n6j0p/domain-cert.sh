@@ -548,7 +548,7 @@ issue_cert() {
     "$acme" --register-account --server "$server" -m "$email" >/dev/null 2>&1 || true
     log "Issuing certificate for: ${domains} (CA: ${server})"
     issue_ok=1
-    if ! "$acme" --issue --server "$server" --webroot "$ROOT_DIR/site" "${domain_args[@]}" --keylength ec-256 "${issue_args[@]}"; then
+    if ! "$acme" --issue --server "$server" --webroot "$ROOT_DIR/site" "${domain_args[@]}" --keylength ec-384 "${issue_args[@]}"; then
       log "Certificate issue/renewal failed on ${server}; trying to install an existing certificate or another CA."
     else
       issue_ok=0

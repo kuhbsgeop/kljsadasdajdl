@@ -116,6 +116,11 @@ class DomainCertCaddyTests(unittest.TestCase):
         self.assertIn("caddy reload", reload_command)
         self.assertNotIn("docker restart", reload_command)
 
+    def test_acme_uses_supported_ec384_key_length(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("--keylength ec-384", source)
+        self.assertNotIn("--keylength ec-256", source)
+
     def test_secure_panel_skips_restart_when_already_local(self):
         source = SCRIPT.read_text(encoding="utf-8")
         secure = source.split("secure_panel_for_https() {", 1)[1].split("\n}", 1)[0]
