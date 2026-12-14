@@ -11,7 +11,8 @@ OVERRIDE_KEYS=(
   DOMAIN_PORT_MODE DOMAIN_PORT_START DOMAIN_PORT_STEP VLESS_NODE_COUNT
   REALITY_PORT REALITY_DEST_SITES REALITY_TARGET REALITY_SERVER_NAMES REALITY_SPIDER_X REALITY_MIN_CLIENT_VERSION
   ENABLE_HYSTERIA ENABLE_TROJAN ENABLE_SHADOWSOCKS ALLOW_SELF_SIGNED_TLS
-  HYSTERIA_PORT TROJAN_PORT SHADOWSOCKS_PORT TLS_CERT_FILE TLS_KEY_FILE TLS_SERVER_NAME
+  HYSTERIA_PORT HYSTERIA_OBFS_TYPE HYSTERIA_OBFS_PASSWORD TROJAN_PORT SHADOWSOCKS_PORT TLS_CERT_FILE TLS_KEY_FILE TLS_SERVER_NAME
+  XUI_API_TOKEN
   ENABLE_DOKODEMO DOKODEMO_LISTEN DOKODEMO_PORT DOKODEMO_TARGET_ADDRESS DOKODEMO_TARGET_PORT
   DOKODEMO_NETWORK DOKODEMO_FOLLOW_REDIRECT DOKODEMO_TPROXY DOKODEMO_FORWARDS RECREATE_DOKODEMO_INBOUND
   ENABLE_ADSPOWER_PROXY ADSPOWER_PROXY_REMARK ADSPOWER_PROXY_LISTEN ADSPOWER_PROXY_PORT
@@ -151,7 +152,8 @@ api_token() {
   out="$(docker exec "$XUI_CONTAINER" /app/x-ui setting -getApiToken true)"
   token="$(printf '%s\n' "$out" | awk '/apiToken:/ {print $2}' | tail -n1)"
   [ -n "$token" ] || { echo "Could not generate API token from 3x-ui CLI." >&2; exit 1; }
-  printf '\nXUI_API_TOKEN=%s\n' "$token" >> .env
+  set_env_var XUI_API_TOKEN "$token"
+  XUI_API_TOKEN="$token"
   printf '%s' "$token"
 }
 
@@ -244,6 +246,104 @@ update_inbound_by_remark() {
   jq --argjson id "$id" '.id = $id' "$file" > "$tmp"
   echo "Updating inbound: $remark ($id)"
   api_post_json "/panel/api/inbounds/update/${id}" "$tmp" | jq .
+}
+
+ensure_hysteria_obfs_password() {
+  local remark="${1:-auto-hysteria2-${HYSTERIA_PORT:-8443}}" existing_password
+  HYSTERIA_OBFS_TYPE="${HYSTERIA_OBFS_TYPE:-none}"
+  case "$HYSTERIA_OBFS_TYPE" in
+    none|off|0) HYSTERIA_OBFS_TYPE="none"; set_env_var HYSTERIA_OBFS_TYPE "$HYSTERIA_OBFS_TYPE"; return 0 ;;
+    salamander) set_env_var HYSTERIA_OBFS_TYPE "$HYSTERIA_OBFS_TYPE" ;;
+    *) echo "HYSTERIA_OBFS_TYPE must be none or salamander." >&2; return 1 ;;
+  esac
+  if [ -z "${HYSTERIA_OBFS_PASSWORD:-}" ]; then
+    existing_password=""
+    if inbound_exists "$remark"; then
+      existing_password="$(api_get "/panel/api/inbounds/list" | jq -r --arg remark "$remark" '
+        def obj: if type == "string" then (fromjson? // {}) else (. // {}) end;
+        .obj[]? | select(.remark == $remark)
+        | (.streamSettings | obj | .finalmask.udp // [])[]?
+        | select(.type == "salamander") | .settings.password // empty
+      ' | head -n 1)"
+    fi
+    HYSTERIA_OBFS_PASSWORD="${existing_password:-$(openssl rand -hex 32)}"
+    set_env_var HYSTERIA_OBFS_PASSWORD "$HYSTERIA_OBFS_PASSWORD"
+  fi
+  [ "${#HYSTERIA_OBFS_PASSWORD}" -ge 32 ] || {
+    echo "HYSTERIA_OBFS_PASSWORD must contain at least 32 characters." >&2
+    return 1
+  }
+  set_env_var HYSTERIA_OBFS_PASSWORD "$HYSTERIA_OBFS_PASSWORD"
+}
+
+backup_xui_database() {
+  local source="${ROOT_DIR}/data/db/x-ui.db" destination
+  [ -s "$source" ] || { echo "Cannot find the 3x-ui database for backup: $source" >&2; return 1; }
+  mkdir -p "${ROOT_DIR}/data/backups"
+  destination="${ROOT_DIR}/data/backups/x-ui-before-hy2-$(date -u +%Y%m%d-%H%M%S).db"
+  python3 - "$source" "$destination" <<'PY'
+import sqlite3, sys
+source = sqlite3.connect(sys.argv[1])
+destination = sqlite3.connect(sys.argv[2])
+source.backup(destination)
+destination.close()
+source.close()
+PY
+  chmod 600 "$destination"
+  echo "3x-ui database backup saved: $destination"
+}
+
+update_existing_hysteria_obfs() {
+  local remark="$1" id response payload before
+  id="$(inbound_id_by_remark "$remark")"
+  [ -n "$id" ] || { echo "HY2 inbound not found: $remark" >&2; return 1; }
+  response="$(api_get "/panel/api/inbounds/list")"
+  printf '%s' "$response" > "runtime/inbounds-before-hy2-${id}.json"
+  chmod 600 "runtime/inbounds-before-hy2-${id}.json"
+  payload="runtime/inbound-hy2-update-${id}.json"
+  jq --arg remark "$remark" --arg password "$HYSTERIA_OBFS_PASSWORD" '
+    def obj: if type == "string" then (fromjson? // {}) else (. // {}) end;
+    .obj[]? | select(.remark == $remark) |
+    {
+      id: .id,
+      enable: (.enable // true),
+      remark: (.remark // ""),
+      listen: (.listen // ""),
+      port: (.port // 0),
+      shareAddr: (.shareAddr // ""),
+      shareAddrStrategy: (.shareAddrStrategy // "listen"),
+      protocol: (.protocol // ""),
+      expiryTime: (.expiryTime // 0),
+      total: (.total // 0),
+      trafficReset: (.trafficReset // "never"),
+      settings: (.settings | obj),
+      streamSettings: (.streamSettings | obj),
+      sniffing: (.sniffing | obj)
+    }
+    | .streamSettings.finalmask = ((.streamSettings.finalmask // {})
+        | .udp = (((.udp // []) | map(select(.type != "salamander")))
+          + [{type: "salamander", settings: {password: $password}}]))
+  ' <<< "$response" > "$payload"
+  jq -e --argjson id "$id" --argjson port "${HYSTERIA_PORT:-8443}" \
+    '.id == $id and .protocol == "hysteria" and .port == $port' "$payload" >/dev/null || {
+    echo "Refusing to update an unexpected inbound payload (ID/protocol/port mismatch)." >&2
+    return 1
+  }
+  before="$(jq -c '.streamSettings.finalmask // {}' "$payload")"
+  echo "Updating only HY2 inbound ${remark} (${id}) with Salamander UDP mask."
+  response="$(api_post_json "/panel/api/inbounds/update/${id}" "$payload")"
+  printf '%s' "$response" | jq -e '.success == true' >/dev/null || {
+    echo "3x-ui rejected the HY2-only update." >&2
+    return 1
+  }
+  api_get "/panel/api/inbounds/list" | jq -e --arg remark "$remark" --argjson expected "$before" '
+    def obj: if type == "string" then (fromjson? // {}) else (. // {}) end;
+    .obj[]? | select(.remark == $remark)
+    | select((.streamSettings | obj | .finalmask // {}) == $expected)
+  ' >/dev/null || {
+    echo "HY2 finalmask read-back did not match the requested update." >&2
+    return 1
+  }
 }
 
 first_csv() {
@@ -913,7 +1013,7 @@ write_hysteria2_optional() {
     return
   fi
 
-  local cert_file key_file remark auth sub_id file
+  local cert_file key_file remark auth sub_id file obfs_type obfs_password obfs_query
   if [ -n "${TLS_CERT_FILE:-}" ] && [ -n "${TLS_KEY_FILE:-}" ]; then
     cert_file="$TLS_CERT_FILE"
     key_file="$TLS_KEY_FILE"
@@ -924,6 +1024,9 @@ write_hysteria2_optional() {
   fi
 
   remark="auto-hysteria2-${HYSTERIA_PORT:-8443}"
+  ensure_hysteria_obfs_password "$remark"
+  obfs_type="${HYSTERIA_OBFS_TYPE:-none}"
+  obfs_password="${HYSTERIA_OBFS_PASSWORD:-}"
   auth="$(rand_b64 24)"
   sub_id="${ALL_NODES_SUB_ID:-$DEFAULT_SUB_ID}"
   file="runtime/hysteria2.json"
@@ -938,6 +1041,8 @@ write_hysteria2_optional() {
     --arg certFile "$cert_file" \
     --arg keyFile "$key_file" \
     --arg sni "${TLS_SERVER_NAME:-${SERVER_ADDR:-localhost}}" \
+    --arg obfsType "$obfs_type" \
+    --arg obfsPassword "$obfs_password" \
     '{
       enable: true,
       remark: $remark,
@@ -964,7 +1069,7 @@ write_hysteria2_optional() {
           reset: 0
         }]
       },
-      streamSettings: {
+      streamSettings: ({
         network: "hysteria",
         hysteriaSettings: {
           version: 2,
@@ -991,7 +1096,7 @@ write_hysteria2_optional() {
           echServerKeys: "",
           settings: { fingerprint: "", echConfigList: "", pinnedPeerCertSha256: [], verifyPeerCertByName: "" }
         }
-      },
+      } + (if $obfsType == "salamander" then {finalmask: {udp: [{type: "salamander", settings: {password: $obfsPassword}}]}} else {} end)),
       sniffing: {
         enabled: false,
         destOverride: ["http", "tls", "quic", "fakedns"],
@@ -1005,8 +1110,12 @@ write_hysteria2_optional() {
   recreate_inbound_if_requested "$remark"
   if add_inbound_if_missing "$remark" "$file"; then
     {
+      obfs_query=""
+      if [ "$obfs_type" = "salamander" ]; then
+        obfs_query="&obfs=salamander&obfs-password=${obfs_password}"
+      fi
       echo "Hysteria2"
-      echo "hysteria2://${auth}@${SERVER_ADDR:-YOUR_SERVER_IP}:${HYSTERIA_PORT:-8443}?security=tls&sni=${TLS_SERVER_NAME:-${SERVER_ADDR:-localhost}}&alpn=h3#${remark}"
+      echo "hysteria2://${auth}@${SERVER_ADDR:-YOUR_SERVER_IP}:${HYSTERIA_PORT:-8443}?security=tls&sni=${TLS_SERVER_NAME:-${SERVER_ADDR:-localhost}}&alpn=h3${obfs_query}#${remark}"
       echo
     } >> runtime/client-links.txt
   fi
@@ -1781,7 +1890,7 @@ write_panel_links() {
 }
 
 run_hysteria2_only() {
-  local remark existed=0 restart_resp
+  local remark existed=0 restart_resp changed=0
   [ "${ENABLE_HYSTERIA:-0}" = "1" ] || { echo "Set ENABLE_HYSTERIA=1 before adding Hysteria2." >&2; return 1; }
   [ -n "${TLS_CERT_FILE:-}" ] && [ -n "${TLS_KEY_FILE:-}" ] || {
     echo "Hysteria2 requires TLS_CERT_FILE and TLS_KEY_FILE." >&2
@@ -1808,6 +1917,7 @@ run_hysteria2_only() {
 
   remark="auto-hysteria2-${HYSTERIA_PORT:-8443}"
   inbound_exists "$remark" && existed=1
+  ensure_hysteria_obfs_password "$remark"
   if [ "$existed" = "0" ]; then
     local conflict
     conflict="$(api_get "/panel/api/inbounds/list" 2>/dev/null | jq -r --arg port "${HYSTERIA_PORT:-8443}" '
@@ -1834,6 +1944,11 @@ run_hysteria2_only() {
       echo "Hysteria2 inbound was not created; existing inbounds were not changed." >&2
       return 1
     }
+    changed=1
+  elif [ "${HYSTERIA_OBFS_TYPE:-none}" = "salamander" ]; then
+    backup_xui_database
+    update_existing_hysteria_obfs "$remark"
+    changed=1
   fi
 
   write_panel_links
@@ -1845,7 +1960,7 @@ run_hysteria2_only() {
     } > runtime/client-links.txt
   fi
 
-  if [ "$existed" = "0" ]; then
+  if [ "$changed" = "1" ]; then
     restart_resp="$(api_post_form "/panel/api/server/restartXrayService")"
     printf '%s' "$restart_resp" | jq -e '.success == true' >/dev/null || {
       echo "Hysteria2 inbound was added, but Xray service restart did not confirm success." >&2
@@ -1854,6 +1969,7 @@ run_hysteria2_only() {
   fi
   chmod 600 runtime/client-links.txt runtime/panel-all-links.txt 2>/dev/null || true
   echo "Hysteria2 inbound ready; existing inbounds were not recreated."
+  echo "HY2 obfuscation: ${HYSTERIA_OBFS_TYPE:-none}. Existing non-HY2 inbounds were not modified."
   echo "Client links saved to runtime/client-links.txt"
   echo "Panel-rendered links saved to runtime/panel-all-links.txt"
 }

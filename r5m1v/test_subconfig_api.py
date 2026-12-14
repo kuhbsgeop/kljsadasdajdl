@@ -206,8 +206,27 @@ rules:
         rendered = api.render_clash_config(config, [VLESS, TROJAN])
         self.assertIn("type: vless", rendered)
         self.assertIn("type: trojan", rendered)
-        self.assertIn("placeholder-a@example.net", rendered)
+        self.assertIn("node-b", rendered)
+        self.assertNotIn("placeholder-a@example.net", rendered)
         self.assertNotIn("server: example.com", rendered)
+
+    def test_extra_hysteria2_keeps_its_own_name_and_type(self):
+        config = """port: 7890
+proxies:
+  - {name: placeholder-a, server: example.com, port: 443, type: vmess}
+proxy-groups:
+  - name: select
+    type: select
+    proxies:
+      - placeholder-a
+rules:
+  - MATCH,select
+"""
+        hysteria = "hysteria2://password@hy.example:8443?sni=hy.example&alpn=h3#hy2-node"
+        parsed = api.yaml.safe_load(api.render_clash_config(config, [VLESS, hysteria]))
+        self.assertEqual([proxy["name"] for proxy in parsed["proxies"]], ["placeholder-a", "hy2-node"])
+        self.assertEqual(parsed["proxies"][1]["type"], "hysteria2")
+        self.assertIn("hy2-node", parsed["proxy-groups"][0]["proxies"])
 
     def test_node_count_and_groups_match_input(self):
         proxies = "\n".join(

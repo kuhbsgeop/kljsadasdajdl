@@ -1151,16 +1151,6 @@ def placeholder_names(config_text):
     return names
 
 
-def link_alias(link):
-    parsed = urlparse(link)
-    fragment = unquote(parsed.fragment or "")
-    if "@" in fragment:
-        alias = fragment.rsplit("@", 1)[1].strip()
-        if alias:
-            return alias
-    return parsed.hostname or ""
-
-
 def unique_name(name, used):
     base = str(name).strip() or "node"
     candidate = base
@@ -1187,8 +1177,9 @@ def rendered_node_names(links, names):
             elif numeric_names:
                 candidate = str(next_number + idx - len(names))
             else:
-                alias = link_alias(link)
-                candidate = f"{base}@{alias}" if alias else f"{base}-{idx + 1}"
+                # Keep each extra protocol node's own label instead of cycling VLESS placeholders.
+                parsed = urlparse(link)
+                candidate = link_name(parsed, f"{parsed.scheme or 'node'}-{idx + 1}")
         else:
             parsed = urlparse(link)
             candidate = link_name(parsed, f"{parsed.scheme or 'node'}-{idx + 1}")

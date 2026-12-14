@@ -17,9 +17,23 @@ class Hysteria2OnlyTests(unittest.TestCase):
         self.assertIn("UDP port", branch)
         self.assertIn("streamSettings", branch)
         self.assertIn("ss -H -lun", branch)
+        self.assertIn("ensure_hysteria_obfs_password", branch)
+        self.assertIn("backup_xui_database", branch)
+        self.assertIn("update_existing_hysteria_obfs", branch)
+        self.assertIn('if [ "$changed" = "1" ]; then', branch)
         self.assertNotIn("write_vless_reality", branch)
         self.assertNotIn("write_trojan_optional", branch)
         self.assertNotIn("write_shadowsocks_optional", branch)
+
+    def test_hysteria2_salamander_is_configured_only_on_hy2_inbound(self):
+        source = (ROOT / "n6j0p" / "apply-presets.sh").read_text(encoding="utf-8")
+        branch = source.split("write_hysteria2_optional() {", 1)[1].split(
+            "\n}\n\nwrite_trojan_per_domain", 1
+        )[0]
+        self.assertIn('type: "salamander"', branch)
+        self.assertIn("obfs=salamander", branch)
+        self.assertIn("obfs-password=", branch)
+        self.assertIn("finalmask", branch)
 
     def test_subscription_refresh_only_skips_container_rebuild(self):
         source = (ROOT / "n6j0p" / "subscription.sh").read_text(encoding="utf-8")
