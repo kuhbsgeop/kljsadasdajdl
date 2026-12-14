@@ -96,15 +96,23 @@ web_origin() {
 }
 
 api_token() {
-  if [ -n "${XUI_API_TOKEN:-}" ]; then
-    printf '%s' "$XUI_API_TOKEN"
-    return
+  local out token existing="${XUI_API_TOKEN:-}" status="" base
+  base="$(api_base)"
+  if [ -n "$existing" ]; then
+    status="$(curl --noproxy "*" -sS --connect-timeout 2 --max-time 5 \
+      -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${existing}" \
+      "$base/panel/api/server/status" 2>/dev/null || true)"
+    if [ "$status" = "200" ]; then
+      printf '%s' "$existing"
+      return
+    fi
+    log "Saved panel API token is stale or not ready; refreshing it from the local panel CLI."
   fi
-  local out token
   out="$(docker exec "$XUI_CONTAINER" /app/x-ui setting -getApiToken true)"
   token="$(printf '%s\n' "$out" | awk '/apiToken:/ {print $2}' | tail -n1)"
   [ -n "$token" ] || { echo "Could not generate 3x-ui API token." >&2; exit 1; }
   set_env_var XUI_API_TOKEN "$token"
+  XUI_API_TOKEN="$token"
   printf '%s' "$token"
 }
 
