@@ -233,6 +233,51 @@ validate_server_aliases() {
   fi
 }
 
+ensure_low_memory_swap() {
+  # Small VPS instances can OOM during apt upgrades and the Python API image build.
+  # Add persistent swap before package installation or Docker work when RAM is below 1 GiB.
+  local mem_kb swap_kb swap_path=/swapfile swap_mb=1024
+  [ -r /proc/meminfo ] || return 0
+  mem_kb="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
+  swap_kb="$(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)"
+  [[ "$mem_kb" =~ ^[0-9]+$ ]] || return 0
+  [[ "$swap_kb" =~ ^[0-9]+$ ]] || swap_kb=0
+  if [ "$mem_kb" -ge 1048576 ] || [ "$swap_kb" -ge 524288 ]; then
+    return 0
+  fi
+  if swapon --show --noheadings 2>/dev/null | grep -q .; then
+    log "A swap device is already active; skipping automatic swap creation."
+    return 0
+  fi
+  if [ -e "$swap_path" ]; then
+    if ! swapon --show --noheadings 2>/dev/null | awk '{print $1}' | grep -Fxq "$swap_path"; then
+      log "WARNING: ${swap_path} already exists but is not active; leaving it untouched."
+      return 0
+    fi
+  else
+    log "Low-memory VPS detected (${mem_kb} KiB RAM); creating a ${swap_mb} MiB swap file before installation."
+    if ! fallocate -l "${swap_mb}M" "$swap_path" 2>/dev/null; then
+      if ! dd if=/dev/zero of="$swap_path" bs=1M count="$swap_mb" status=none; then
+        rm -f "$swap_path"
+        log "WARNING: unable to allocate swap; installation may be memory constrained."
+        return 0
+      fi
+    fi
+    chmod 600 "$swap_path"
+    if ! mkswap "$swap_path" >/dev/null || ! swapon "$swap_path"; then
+      log "WARNING: unable to activate swap; installation may be memory constrained."
+      return 0
+    fi
+  fi
+  if ! swapon --show --noheadings 2>/dev/null | awk '{print $1}' | grep -Fxq "$swap_path"; then
+    swapon "$swap_path" || { log "WARNING: swap activation failed; continuing with limited memory."; return 0; }
+  fi
+  if ! grep -qE "^${swap_path}[[:space:]]" /etc/fstab; then
+    printf '%s none swap sw 0 0\\n' "$swap_path" >> /etc/fstab
+  fi
+  log "Persistent ${swap_mb} MiB swap is active."
+}
+
 install_pkg() {
   local pkgs=("$@")
   if command -v apt-get >/dev/null 2>&1; then
@@ -1745,6 +1790,7 @@ main() {
     return 0
   fi
   need_root
+  ensure_low_memory_swap
   ensure_base_tools
   run_config_wizard
   ensure_docker

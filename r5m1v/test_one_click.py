@@ -136,6 +136,18 @@ class OneClickTests(unittest.TestCase):
         self.assertNotIn('docker restart "$XUI_CONTAINER"', hy2)
         self.assertNotIn('docker compose up', hy2)
 
+    def test_low_memory_swap_is_enabled_before_package_and_docker_setup(self):
+        source = (ROOT / "install.sh").read_text(encoding="utf-8")
+        main = source.split("main() {", 1)[1]
+        self.assertLess(main.index("ensure_low_memory_swap"), main.index("ensure_base_tools"))
+        swap = source.split("ensure_low_memory_swap() {", 1)[1].split("\ninstall_pkg() {", 1)[0]
+        self.assertIn('mem_kb" -ge 1048576', swap)
+        self.assertIn('swap_kb" -ge 524288', swap)
+        self.assertIn('swap_mb=1024', source)
+        self.assertIn('none swap sw 0 0', swap)
+        self.assertIn('swapon "$swap_path"', swap)
+        self.assertIn('leaving it untouched', swap)
+
     def test_existing_management_commands_remain(self):
         for action, expected in (("update", "update"), ("amazon-global", "amazon-global")):
             with self.subTest(action=action):
