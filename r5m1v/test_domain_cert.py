@@ -100,6 +100,16 @@ class DomainCertCaddyTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, "0|0|0|0|1|1|1")
 
+    def test_https_domain_setup_cleans_legacy_reality_443_without_rebuilding_all_nodes(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        migration = source.split('if [ "${HTTPS_SITE_ENABLE:-0}" = "1" ] && [ "${REALITY_PORT:-443}" = "443" ]; then', 1)[1].split(
+            'set_env_var DOMAIN_PORT_MODE', 1
+        )[0]
+        self.assertIn("apply-presets.sh --cleanup-https-reality-443", migration)
+        self.assertIn("docker inspect -f '{{.State.Running}}'", migration)
+        self.assertNotIn("RECREATE_MANAGED_INBOUNDS=1", migration)
+        self.assertIn("do not rebuild or rotate other clients", source)
+
     def test_http01_caddy_route_is_reloaded_before_acme_issue(self):
         source = SCRIPT.read_text(encoding="utf-8")
         preflight = source.split('write_mask_page "$primary"', 1)[1].split(

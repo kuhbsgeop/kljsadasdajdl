@@ -1024,6 +1024,17 @@ main() {
     set_env_var REALITY_PORT "8443"
     REALITY_PORT="8443"
   fi
+  # Caddy owns TCP 443 when HTTPS is enabled. Remove only the legacy
+  # managed REALITY listener on 443; do not rebuild or rotate other clients.
+  if [ "${HTTPS_SITE_ENABLE:-0}" = "1" ] && [ "${REALITY_PORT:-443}" != "443" ]; then
+    if docker inspect -f '{{.State.Running}}' "${XUI_CONTAINER:-3xui}" 2>/dev/null | grep -qx true; then
+      log "Removing any legacy managed REALITY listener on TCP 443 to prevent certificate/SNI collisions with HTTPS."
+      (cd "$ROOT_DIR" && ./scripts/apply-presets.sh --cleanup-https-reality-443) || {
+        log "Could not remove the legacy TCP 443 REALITY listener; HTTPS certificate routing may be unreliable."
+        return 1
+      }
+    fi
+  fi
   set_env_var DOMAIN_PORT_MODE "${DOMAIN_PORT_MODE:-1}"
   set_env_var DOMAIN_PORT_STEP "${DOMAIN_PORT_STEP:-1}"
   DOMAIN_PORT_MODE="${DOMAIN_PORT_MODE:-1}"

@@ -348,11 +348,6 @@ run_hysteria2() {
       TLS_KEY_FILE="/root/cert/domains/privkey.pem"
       set_env_file_var .env TLS_KEY_FILE "$TLS_KEY_FILE"
     fi
-    if [ "${HTTPS_SITE_ENABLE:-0}" = "1" ] && [ "${REALITY_PORT:-443}" != "443" ]; then
-      if ! ./scripts/apply-presets.sh --cleanup-https-reality-443; then
-        die "Could not remove the legacy TCP 443 inbound that conflicts with the HTTPS certificate listener."
-      fi
-    fi
     [ -n "${TLS_CERT_FILE:-}" ] && [ -n "${TLS_KEY_FILE:-}" ] \
       || die "Hysteria2 requires a trusted TLS certificate. Run: one-click.sh hy2 your-domain.example"
     [ -n "${SERVER_ADDR:-}" ] || die "SERVER_ADDR is missing; configure a domain or server address first."
