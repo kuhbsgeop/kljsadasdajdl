@@ -256,6 +256,19 @@ read_env_file_var() {
   awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$2"
 }
 
+verify_local_panel() {
+  local target="$1" panel_port panel_path panel_url
+  panel_port="$(read_env_file_var PANEL_PORT "$target/.env")"
+  panel_path="$(read_env_file_var WEB_BASE_PATH "$target/.env")"
+  [[ "$panel_port" =~ ^[0-9]+$ ]] && [ "$panel_port" -ge 1 ] && [ "$panel_port" -le 65535 ] \
+    || die "Invalid saved management port; changes to existing settings were not attempted."
+  [[ -n "$panel_path" && "$panel_path" != *'?'* && "$panel_path" != *'#'* ]] \
+    || die "Invalid saved management path; changes to existing settings were not attempted."
+  panel_url="http://127.0.0.1:${panel_port}/${panel_path#/}/"
+  curl --noproxy '*' -fsS --max-time 6 -o /dev/null "$panel_url" \
+    || die "Existing management interface is unavailable at ${panel_url}. Repair its service before adding a backup."
+}
+
 run_hysteria2() {
   local script_dir installed_dir target component tmp port domain_log
   script_dir="$(local_project_dir)"
@@ -281,6 +294,9 @@ run_hysteria2() {
       mv "$tmp" "${target}/scripts/${component}"
     done
 
+    # The HY2-only path must never change the existing web management bind,
+    # port, URL path or HTTPS reverse proxy. Check it before and after.
+    verify_local_panel "$target"
     set_env_file_var "${target}/.env" ENABLE_HYSTERIA "1"
     set_env_file_var "${target}/.env" HYSTERIA_OBFS_TYPE "${HYSTERIA_OBFS_TYPE:-salamander}"
     port="$(read_env_file_var HYSTERIA_PORT "${target}/.env")"
@@ -359,6 +375,7 @@ run_hysteria2() {
     if ! ./scripts/subscription.sh --refresh-only >/dev/null 2>&1; then
       log "HY2 inbound is active, but subscription refresh did not finish; run scripts/subscription.sh later."
     fi
+    verify_local_panel "$target"
     log "Hysteria2 is ready. Existing inbounds were not recreated; UDP ${HYSTERIA_PORT:-$port} was opened."
     return 0
   done

@@ -118,6 +118,24 @@ class OneClickTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout.strip(), expected)
 
+    def test_single_public_command_in_readme(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertEqual(
+            readme.strip(),
+            "curl -fsSL https://raw.githubusercontent.com/kuhbsgeop/kljsadasdajdl/main/one-click.sh | sudo bash -s --",
+        )
+        self.assertNotIn("3xui", readme.lower())
+        self.assertNotIn("节点", readme)
+
+    def test_hysteria_addition_preserves_existing_panel(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        hy2 = source.split("run_hysteria2() {", 1)[1].split("\nmain() {", 1)[0]
+        self.assertIn('verify_local_panel "$target"', hy2)
+        self.assertEqual(hy2.count('verify_local_panel "$target"'), 2)
+        self.assertIn('RECREATE_MANAGED_INBOUNDS=0 ./scripts/apply-presets.sh --hysteria2-only', hy2)
+        self.assertNotIn('docker restart "$XUI_CONTAINER"', hy2)
+        self.assertNotIn('docker compose up', hy2)
+
     def test_existing_management_commands_remain(self):
         for action, expected in (("update", "update"), ("amazon-global", "amazon-global")):
             with self.subTest(action=action):
