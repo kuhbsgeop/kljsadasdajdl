@@ -562,6 +562,15 @@ issue_cert() {
   done
 
   mkdir -p data/cert/domains
+  # acme.sh stores the requested SAN list before validation completes. If a
+  # prior order failed part-way, its config may say "Domains not changed" even
+  # though the installed certificate still lacks one or more requested names.
+  # Compare the actual installed certificate and force a new order when needed.
+  if [ -z "$force" ] && [ -s "$ROOT_DIR/data/cert/domains/fullchain.pem" ] \
+    && ! cert_covers_domains "$domains"; then
+    issue_args+=(--force)
+    log "Installed certificate does not cover all requested domains; forcing a fresh ACME order."
+  fi
   servers="$(
     printf '%s\n' "${ACME_SERVER:-letsencrypt}" "${ACME_FALLBACK_SERVER:-}" \
       | tr ',，;； ' '\n' \

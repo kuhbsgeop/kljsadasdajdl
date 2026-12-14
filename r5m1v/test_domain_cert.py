@@ -134,6 +134,13 @@ class DomainCertCaddyTests(unittest.TestCase):
         self.assertIn("export ACME_USE_WGET=1", issue)
         self.assertIn("provider/cloud firewall must allow inbound IPv6 TCP", issue)
 
+    def test_acme_forces_new_order_when_installed_cert_lacks_requested_san(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        issue = source.split("issue_cert() {", 1)[1].split("\\n}", 1)[0]
+        self.assertIn('! cert_covers_domains "$domains"', issue)
+        self.assertIn('issue_args+=(--force)', issue)
+        self.assertIn('Installed certificate does not cover all requested domains', issue)
+
     def test_secure_panel_skips_restart_when_already_local(self):
         source = SCRIPT.read_text(encoding="utf-8")
         secure = source.split("secure_panel_for_https() {", 1)[1].split("\n}", 1)[0]
