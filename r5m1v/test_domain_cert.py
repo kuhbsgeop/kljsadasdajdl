@@ -121,6 +121,13 @@ class DomainCertCaddyTests(unittest.TestCase):
         self.assertIn("--keylength ec-384", source)
         self.assertNotIn("--keylength ec-256", source)
 
+    def test_domain_origin_rejects_stale_aaaa_even_when_ipv4_matches(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        check = source.split("domain_points_to_origin() {", 1)[1].split("\\n}", 1)[0]
+        self.assertIn('resolve_domain_aaaa "$domain"', check)
+        self.assertIn('stale/mismatched AAAA record', check)
+        self.assertIn('Remove the stale AAAA', check)
+
     def test_secure_panel_skips_restart_when_already_local(self):
         source = SCRIPT.read_text(encoding="utf-8")
         secure = source.split("secure_panel_for_https() {", 1)[1].split("\n}", 1)[0]

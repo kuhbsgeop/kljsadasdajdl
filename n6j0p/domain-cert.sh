@@ -203,6 +203,19 @@ domain_points_to_origin() {
   ipv4="$(detect_public_ipv4)"
   a_records="$(resolve_domain_a "$domain" || true)"
   if [ -n "$ipv4" ] && printf '%s\n' "$a_records" | contains_line "$ipv4"; then
+    aaaa_records="$(resolve_domain_aaaa "$domain" || true)"
+    if [ -n "$aaaa_records" ]; then
+      ipv6="$(detect_public_ipv6)"
+      local_ipv6="$(ip -6 -o addr show scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]}')"
+      [ -n "$ipv6" ] && local_ipv6="$(printf '%s\n%s\n' "$local_ipv6" "$ipv6" | awk 'NF && !seen[$0]++')"
+      while IFS= read -r record; do
+        [ -n "$record" ] || continue
+        if ! printf '%s\n' "$local_ipv6" | contains_line "$record"; then
+          log "Skipping ${domain}: stale/mismatched AAAA record ${record}; this VPS IPv6 addresses are ${local_ipv6:-none}. Remove the stale AAAA or point it to this VPS before requesting HTTPS." >&2
+          return 1
+        fi
+      done <<< "$aaaa_records"
+    fi
     return 0
   fi
   ipv6="$(detect_public_ipv6)"
