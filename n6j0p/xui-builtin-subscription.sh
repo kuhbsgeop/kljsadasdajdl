@@ -106,7 +106,7 @@ api_token() {
       printf '%s' "$existing"
       return
     fi
-    log "Saved panel API token is stale or not ready; refreshing it from the local panel CLI."
+    printf '[xui-sub] Saved panel API token is stale or not ready; refreshing it from the local panel CLI.\n' >&2
   fi
   out="$(docker exec "$XUI_CONTAINER" /app/x-ui setting -getApiToken true)"
   token="$(printf '%s\n' "$out" | awk '/apiToken:/ {print $2}' | tail -n1)"

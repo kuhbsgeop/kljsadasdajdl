@@ -26,5 +26,11 @@ class ApplyPresetsTests(unittest.TestCase):
         self.assertIn("/app/x-ui setting -getApiToken true", token_fn)
 
 
+    def test_builtin_token_warning_does_not_pollute_command_substitution(self):
+        source = (ROOT / "n6j0p" / "xui-builtin-subscription.sh").read_text(encoding="utf-8")
+        token_fn = source.split("api_token() {", 1)[1].split("\n}\n\nwait_api()", 1)[0]
+        self.assertIn(">&2", token_fn)
+        self.assertNotIn('log "Saved panel API token is stale', token_fn)
+
 if __name__ == "__main__":
     unittest.main()
