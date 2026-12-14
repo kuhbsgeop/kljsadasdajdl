@@ -144,12 +144,20 @@ PY
 }
 
 api_token() {
-  if [ -n "${XUI_API_TOKEN:-}" ]; then
-    printf '%s' "$XUI_API_TOKEN"
-    return
+  local out token existing="${XUI_API_TOKEN:-}" status=""
+  if [ -n "$existing" ]; then
+    # A fresh one-click reinstall can replace the panel database/token while
+    # reusing an older .env. Never trust a saved token without checking it.
+    status="$(curl --noproxy "*" -sS --connect-timeout 2 --max-time 5 \
+      -o /dev/null -w "%{http_code}" -H "Authorization: Bearer ${existing}" \
+      "$API_BASE/panel/api/server/status" 2>/dev/null || true)"
+    if [ "$status" = "200" ]; then
+      printf '%s' "$existing"
+      return
+    fi
+    echo "Saved panel API token is stale or not ready; refreshing it from the local panel CLI." >&2
   fi
 
-  local out token
   out="$(docker exec "$XUI_CONTAINER" /app/x-ui setting -getApiToken true)"
   token="$(printf '%s\n' "$out" | awk '/apiToken:/ {print $2}' | tail -n1)"
   [ -n "$token" ] || { echo "Could not generate API token from 3x-ui CLI." >&2; exit 1; }
