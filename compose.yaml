@@ -1,3 +1,10 @@
+# Bound per-container logs to avoid disk exhaustion on small VPSes.
+x-bounded-logging: &bounded-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   hbbs:
     image: ${RUSTDESK_IMAGE:-rustdesk/rustdesk-server:1.1.16}
@@ -10,6 +17,7 @@ services:
       - ${RUSTDESK_DATA_DIR:-/opt/rustdesk-server/data}:/root
     ulimits:
       core: 0
+    logging: *bounded-logging
     restart: unless-stopped
 
   hbbr:
@@ -23,6 +31,7 @@ services:
       - ${RUSTDESK_DATA_DIR:-/opt/rustdesk-server/data}:/root
     ulimits:
       core: 0
+    logging: *bounded-logging
     restart: unless-stopped
 
   subconverter:
@@ -34,6 +43,7 @@ services:
       - "127.0.0.1:${SUBCONVERTER_PORT:-25500}:25500"
     ulimits:
       core: 0
+    logging: *bounded-logging
     restart: unless-stopped
 
   subconfig-api:
@@ -67,6 +77,7 @@ services:
       - ./data/subconfig:/data
     ulimits:
       core: 0
+    logging: *bounded-logging
     restart: unless-stopped
 
   3xui:
@@ -95,6 +106,7 @@ services:
     entrypoint: ["/usr/local/bin/3xui-supervisor"]
     ulimits:
       core: 0
+    logging: *bounded-logging
     restart: unless-stopped
 
   caddy-site:
@@ -111,6 +123,7 @@ services:
       - ./data/caddy-config:/config
     ulimits:
       core: 0
+    logging: *bounded-logging
     restart: unless-stopped
 
   caddy-https:
@@ -127,4 +140,5 @@ services:
       - ./data/caddy-config:/config
     ulimits:
       core: 0
+    logging: *bounded-logging
     restart: unless-stopped

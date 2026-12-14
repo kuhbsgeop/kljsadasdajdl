@@ -526,6 +526,9 @@ harden_file_permissions() {
   if [ -f .env ]; then
     chmod 600 .env
   fi
+  mkdir -p -m 700 runtime data/backups
+  chmod 700 runtime data/backups
+  find data/backups -maxdepth 1 -type f -exec chmod 600 {} +
   if [ -f data/db/x-ui.db ]; then
     chmod 600 data/db/x-ui.db
     chmod 600 data/db/x-ui.db-shm data/db/x-ui.db-wal 2>/dev/null || true
@@ -597,6 +600,7 @@ download_project() {
     "scripts/reconcile.sh"
     "scripts/safe-update.sh"
     "scripts/auto-maintenance.sh"
+    "scripts/host-health.sh"
     "scripts/upgrade-clash-rules.py"
     "scripts/subconfig-api.py"
     "scripts/sync_rules_names.py"
@@ -1793,6 +1797,7 @@ main() {
   run_config_wizard
   ensure_docker
   download_project
+  (cd "$INSTALL_DIR" && ./scripts/host-health.sh --install) || log "WARNING: host resource protection not fully configured."
   install_cli_shortcut
   write_env
   load_env

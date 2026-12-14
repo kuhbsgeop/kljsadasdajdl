@@ -13,14 +13,22 @@ cd "$ROOT_DIR"
 [ -f .env ] || { echo ".env not found. Run install.sh first." >&2; exit 1; }
 
 mkdir -p runtime data/backups
-chmod 700 runtime
+chmod 700 runtime data/backups
 
 ts="$(date +%Y%m%d-%H%M%S)"
 log_file="$ROOT_DIR/runtime/safe-update.log"
 run_file="$ROOT_DIR/runtime/safe-update-run.sh"
 
 if [ -f data/db/x-ui.db ]; then
-  cp -p data/db/x-ui.db "data/backups/x-ui-before-update-${ts}.db"
+  (umask 077; python3 - "data/backups/x-ui-before-update-${ts}.db" <<'PYBACKUP'
+import sqlite3, sys
+with sqlite3.connect("file:data/db/x-ui.db?mode=ro", uri=True) as src:
+    with sqlite3.connect(sys.argv[1]) as dst:
+        src.backup(dst)
+        if dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise RuntimeError("database backup failed integrity check")
+PYBACKUP
+  )
 fi
 cp -p .env "data/backups/env-before-update-${ts}.txt"
 if [ -s site/sub/config/3.5.yaml ]; then
@@ -85,6 +93,7 @@ sync_kit_files() {
     "scripts/reconcile.sh"
     "scripts/safe-update.sh"
     "scripts/auto-maintenance.sh"
+    "scripts/host-health.sh"
     "scripts/upgrade-clash-rules.py"
     "scripts/subconfig-api.py"
     "scripts/sync_rules_names.py"
@@ -100,7 +109,7 @@ sync_kit_files() {
   )
   local f
   for f in "${files[@]}"; do
-    download_kit_file "$f" "$f"
+    download_kit_file "$f" "$f" || return 1
   done
   echo "Preserving uploaded subscription rules: site/sub/config/3.5.yaml"
   chmod +x one-click.sh scripts/*.sh
@@ -113,7 +122,8 @@ sync_kit_files() {
   echo
   echo "Syncing latest 3xui-selfhost-kit scripts..."
   if ! sync_kit_files; then
-    echo "Kit script sync failed; continuing only if all required Docker updater files are already present."
+    echo "Kit script sync failed; aborting before container recreation."
+    exit 1
   fi
   for required in scripts/docker-supervisor.sh scripts/docker-rc-service.sh scripts/docker-rc-update.sh; do
     if [ ! -s "$required" ] || [ ! -x "$required" ]; then
@@ -121,6 +131,7 @@ sync_kit_files() {
       exit 1
     fi
   done
+  ./scripts/host-health.sh --install || echo "WARNING: host resource protection not fully configured."
   mkdir -p runtime/docker-init
   if [ ! -f runtime/docker-init/x-ui ]; then
     cat > runtime/docker-init/x-ui <<'INIT_EOF'

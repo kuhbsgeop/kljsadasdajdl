@@ -545,7 +545,7 @@ check_containers() {
     skip "containers: docker is not installed"
     return
   fi
-  local names privileged=0 name priv
+  local names privileged=0 unbounded=0 name priv logcfg
   names="$(docker ps --format '{{.Names}}' 2>/dev/null || true)"
   if [ -z "$names" ]; then
     skip "containers: no running containers found"
@@ -553,6 +553,10 @@ check_containers() {
   fi
   for name in $names; do
     priv="$(docker inspect -f '{{.HostConfig.Privileged}}' "$name" 2>/dev/null || true)"
+    logcfg="$(docker inspect -f '{{.HostConfig.LogConfig.Type}} {{index .HostConfig.LogConfig.Config "max-size"}} {{index .HostConfig.LogConfig.Config "max-file"}}' "$name" 2>/dev/null || true)"
+    if [[ "$logcfg" == json-file* ]] && ! [[ "$logcfg" =~ ^json-file[[:space:]]+[0-9]+[kKmMgG]?[[:space:]]+[1-9][0-9]*$ ]]; then
+      unbounded=$((unbounded + 1))
+    fi
     if [ "$priv" = "true" ]; then
       privileged=$((privileged + 1))
     fi
@@ -561,6 +565,9 @@ check_containers() {
     fail "containers: ${privileged} container(s) run privileged"
   else
     pass "containers: no privileged containers"
+  fi
+  if [ "$unbounded" -gt 0 ]; then
+    warn "containers: ${unbounded} container(s) have no explicit json-file log rotation limits; apply updated Compose during maintenance"
   fi
 }
 
@@ -579,6 +586,19 @@ main() {
   check_fail2ban
   check_unattended_upgrades
   check_containers
+  if [ -r /proc/sys/net/netfilter/nf_conntrack_count ] && [ -r /proc/sys/net/netfilter/nf_conntrack_max ]; then
+    local count max
+    count="$(cat /proc/sys/net/netfilter/nf_conntrack_count)"
+    max="$(cat /proc/sys/net/netfilter/nf_conntrack_max)"
+    if (( max > 0 && count * 100 >= max * 80 )); then
+      warn "host: connection tracking capacity is at least 80% used"
+    else
+      pass "host: connection tracking below 80%"
+    fi
+  fi
+  if [ -x "$KIT_DIR/scripts/host-health.sh" ]; then
+    "$KIT_DIR/scripts/host-health.sh" --check || warn "host: resource check did not complete"
+  fi
   printf 'security-check: %d passed, %d warnings, %d failed, %d skipped, %d info\n' "$PASS_COUNT" "$WARN_COUNT" "$FAIL_COUNT" "$SKIP_COUNT" "$INFO_COUNT"
   if [ "$FAIL_COUNT" -gt 0 ]; then
     exit 1
