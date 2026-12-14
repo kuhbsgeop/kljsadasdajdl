@@ -183,6 +183,22 @@ def discover_public_endpoint_ips(env: dict[str, str]) -> list[ipaddress.IPv4Addr
     return sorted({str(address): address for address in addresses}.values(), key=lambda item: (item.version, int(item)))
 
 
+def merge_discovered_public_ips(
+    env: dict[str, str],
+    addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address],
+) -> dict[str, str]:
+    """Fill blank/invalid PUBLIC_IP env values without replacing explicit valid ones."""
+    for address in addresses:
+        key = "PUBLIC_IPV4" if address.version == 4 else "PUBLIC_IPV6"
+        configured = any(
+            _public_ip(value, address.version) is not None
+            for value in split_env_values(env.get(key, ""))
+        )
+        if not configured:
+            env[key] = str(address)
+    return env
+
+
 def endpoint_rule_entries(env: dict[str, str]) -> tuple[list[str], list[str]]:
     hosts = endpoint_hosts(env)
     rules: list[str] = []
@@ -714,9 +730,7 @@ def main() -> int:
     rules_dir = Path(args.rules_dir)
     env = load_env(ROOT / ".env")
     env.update(os.environ)
-    for address in discover_public_endpoint_ips(env):
-        key = "PUBLIC_IPV4" if address.version == 4 else "PUBLIC_IPV6"
-        env.setdefault(key, str(address))
+    merge_discovered_public_ips(env, discover_public_endpoint_ips(env))
     endpoint_domains, endpoint_rules = endpoint_rule_entries(env)
     if endpoint_rules:
         log("VPS endpoint bypass: " + ", ".join(endpoint_rules))

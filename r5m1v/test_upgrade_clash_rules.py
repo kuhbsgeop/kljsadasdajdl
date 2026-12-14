@@ -1,4 +1,5 @@
 import importlib.util
+import ipaddress
 import tempfile
 import unittest
 from pathlib import Path
@@ -62,6 +63,18 @@ class UpgradeClashRulesTests(unittest.TestCase):
         self.assertIn("fake-ip-filter:", text)
         self.assertIn("    - 'node.example.com'", text)
         self.assertLess(text.index(ip_rule), text.index("DOMAIN,custom.example,🚀 节点选择"))
+
+    def test_detected_vps_ips_fill_blank_environment_values(self):
+        env = {"PUBLIC_IPV4": "", "PUBLIC_IPV6": ""}
+        rules.merge_discovered_public_ips(
+            env,
+            [
+                ipaddress.ip_address("45.77.222.81"),
+                ipaddress.ip_address("2001:19f0:1000:2d5a:5400:7ff:fe0f:2176"),
+            ],
+        )
+        self.assertEqual(env["PUBLIC_IPV4"], "45.77.222.81")
+        self.assertEqual(env["PUBLIC_IPV6"], "2001:19f0:1000:2d5a:5400:7ff:fe0f:2176")
 
     def test_vps_endpoint_rules_are_idempotent_and_replace_stale_ip(self):
         with tempfile.TemporaryDirectory() as tmp:
