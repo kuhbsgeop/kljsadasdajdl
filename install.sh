@@ -7,7 +7,7 @@ INSTALL_DIR="${INSTALL_DIR:-/opt/3xui-selfhost-kit}"
 # Default REALITY dest/SNI rotation list: each node gets a different
 # high-traffic site (dest is "<site>:443", SNI is the site) so nodes do not
 # share one fingerprint. Keep in sync with n6j0p/apply-presets.sh.
-DEFAULT_REALITY_DEST_SITES="www.cloudflare.com,www.microsoft.com,www.apple.com,www.amazon.com,www.github.com,www.bing.com,www.adobe.com,www.mozilla.org,www.ubuntu.com,www.oracle.com"
+DEFAULT_REALITY_DEST_SITES="www.intel.com,www.microsoft.com,www.apple.com,www.amazon.com,www.github.com,www.bing.com,www.adobe.com,www.mozilla.org,www.ubuntu.com,www.oracle.com"
 
 INSTALL_ENV_OVERRIDE_KEYS=(
   PANEL_PORT PANEL_LISTEN_IP WEB_BASE_PATH
@@ -15,7 +15,7 @@ INSTALL_ENV_OVERRIDE_KEYS=(
   RECREATE_ON_DOMAIN_UPDATE RECREATE_MANAGED_INBOUNDS
   ENABLE_ACME ACME_EMAIL ACME_SERVER ACME_FALLBACK_SERVER REQUIRE_DOMAIN_ORIGIN PUBLIC_IPV4 PUBLIC_IPV6 STRICT_DOMAIN_CERT USE_DOMAIN_FOR_LINKS HTTPS_SITE_ENABLE HTTPS_HTTP_MODE SITE_HTTPS_PORT AUTO_ENABLE_TROJAN
   ENABLE_TROJAN ENABLE_SHADOWSOCKS ENABLE_HYSTERIA ENABLE_AMAZON_GLOBAL
-  ENABLE_BACKUP_NODES ENABLE_AUTO_MAINTENANCE HYSTERIA_OBFS_TYPE
+  ENABLE_BACKUP_NODES ENABLE_HYSTERIA_BACKUP_NODES ENABLE_AUTO_MAINTENANCE HYSTERIA_OBFS_TYPE
   AMAZON_GLOBAL_TOKEN AMAZON_GLOBAL_NODE_NAME AMAZON_GLOBAL_GROUP_NAME AMAZON_GLOBAL_TUN_MTU AMAZON_GLOBAL_PUBLIC_ORIGIN
   REALITY_PORT REALITY_DEST_SITES REALITY_TARGET REALITY_SERVER_NAMES REALITY_SPIDER_X REALITY_MIN_CLIENT_VERSION
   TLS_SERVER_NAME TLS_CERT_FILE TLS_KEY_FILE
@@ -29,6 +29,7 @@ INSTALL_ENV_OVERRIDE_KEYS=(
   XUI_BUILTIN_SUB_ENABLE XUI_BUILTIN_ALL_NODES XUI_BUILTIN_JSON_ENABLE XUI_BUILTIN_CLASH_ENABLE
   ENABLE_PROTOCOL_GUARD PROTOCOL_GUARD_ACTION SAFE_PROTOCOLS REQUIRE_SECURE_TRANSPORT
   ENABLE_SSH_HARDENING SSH_PASSWORD_AUTH ENABLE_FAIL2BAN ENABLE_UNATTENDED_UPGRADES SECURITY_ALLOWED_PUBLIC_TUNNEL_PORTS
+  CN_TRAFFIC_MODE CLASH_ALLOW_LAN CLASH_DNS_LISTEN
 )
 
 for key in "${INSTALL_ENV_OVERRIDE_KEYS[@]}"; do
@@ -310,10 +311,9 @@ harden_ssh() {
 
   mkdir -p "$conf_dir"
 
-  # SSH_PASSWORD_AUTH=1 (default): password login stays ON so phone/Termius
-  # clients without a key can log in. Set SSH_PASSWORD_AUTH=0 to disable
-  # password login; that only applies when a root public key exists, so a
-  # password-only install never locks its owner out.
+  # Default "preserve" keeps the distro's existing password/root-login policy
+  # to avoid locking out an administrator whose private key is not available.
+  # Set SSH_PASSWORD_AUTH=0 only after testing key login in a second session.
   # ROOT_AUTHORIZED_KEYS is a test hook; it defaults to the real path.
   local root_keys="${ROOT_AUTHORIZED_KEYS:-/root/.ssh/authorized_keys}"
   local has_key=0
@@ -329,13 +329,15 @@ harden_ssh() {
     cp -p "$conf_file" "$backup"
   fi
 
-  local password_auth="${SSH_PASSWORD_AUTH:-1}"
+  local password_auth="${SSH_PASSWORD_AUTH:-preserve}"
   {
     echo "# Managed by 3x-ui selfhost kit (install.sh harden_ssh)."
     if [ "$password_auth" = "1" ]; then
       echo "# Password login is ON (SSH_PASSWORD_AUTH=1); see SECURITY.md."
+    elif [ "$password_auth" = "0" ]; then
+      echo "# Password login is disabled only when an administrator public key is found; otherwise existing settings are preserved."
     else
-      echo "# Key-only SSH login; see SECURITY.md."
+      echo "# SSH password/root-login policy is preserved from the operating system."
     fi
     echo "PubkeyAuthentication yes"
     echo "MaxAuthTries 3"
@@ -344,7 +346,7 @@ harden_ssh() {
       echo "PasswordAuthentication yes"
       echo "KbdInteractiveAuthentication no"
       echo "PermitRootLogin yes"
-    elif [ "$has_key" = "1" ]; then
+    elif [ "$password_auth" = "0" ] && [ "$has_key" = "1" ]; then
       echo "PasswordAuthentication no"
       echo "KbdInteractiveAuthentication no"
       echo "PermitRootLogin prohibit-password"
@@ -391,11 +393,13 @@ harden_ssh() {
   if [ "$password_auth" = "1" ]; then
     log "SSH hardened: password login is ON (SSH_PASSWORD_AUTH=1), max 3 auth tries, 30s grace time."
     log "WARNING: Password login is enabled; use a strong root password. fail2ban (if installed) bans brute-force attempts."
-  elif [ "$has_key" = "1" ]; then
+  elif [ "$password_auth" = "0" ] && [ "$has_key" = "1" ]; then
     log "SSH hardened: key-only login, max 3 auth tries, 30s grace time."
-  else
+  elif [ "$password_auth" = "0" ] && [ "$has_key" != "1" ]; then
     log "WARNING: No SSH public key found for root; password login was NOT disabled (SSH_PASSWORD_AUTH=0 was requested but no key exists)."
     log "WARNING: Add your public key to /root/.ssh/authorized_keys, verify key login in a second session, then re-run the installer to disable password login."
+  else
+    log "SSH authentication policy preserved from the operating system; max 3 auth tries, 30s grace time."
   fi
 }
 
@@ -550,6 +554,7 @@ download_project() {
     "scripts/reconcile.sh"
     "scripts/safe-update.sh"
     "scripts/auto-maintenance.sh"
+    "scripts/upgrade-clash-rules.py"
     "scripts/subconfig-api.py"
     "scripts/sync_rules_names.py"
     "subconfig-api/Dockerfile"
@@ -614,7 +619,7 @@ configure_firewall_ports() {
       [ -n "$trojan_port" ] && ports+=("${trojan_port}/tcp")
     done < <(domain_trojan_ports)
   fi
-  if [ "${ENABLE_HYSTERIA:-0}" = "1" ]; then
+  if [ "${ENABLE_HYSTERIA:-0}" = "1" ] || { [ "${ENABLE_HYSTERIA_BACKUP_NODES:-1}" = "1" ] && [ -n "${TLS_CERT_FILE:-}" ] && [ -n "${TLS_KEY_FILE:-}" ]; }; then
     ports+=("${HYSTERIA_PORT:-8443}/udp")
   fi
   if [ -n "${DOKODEMO_FORWARDS:-}" ]; then
@@ -743,6 +748,19 @@ sync_rules_names() {
   log "Syncing node names into the 3.5.yaml rules template."
   if ! (cd "$INSTALL_DIR" && python3 scripts/sync_rules_names.py); then
     log "WARNING: rules-name sync did not complete; the rendered subscription may use placeholder node names. Re-run later with: cd ${INSTALL_DIR} && python3 scripts/sync_rules_names.py"
+  fi
+}
+
+configure_clash_rules() {
+  load_env
+  local script="${INSTALL_DIR}/scripts/upgrade-clash-rules.py"
+  if [ ! -f "$script" ]; then
+    log "upgrade-clash-rules.py not found; keeping the subscription template's existing routing rules."
+    return 0
+  fi
+  log "Refreshing managed Clash CN/GFW rules and securing local DNS defaults."
+  if ! (cd "$INSTALL_DIR" && python3 scripts/upgrade-clash-rules.py --refresh); then
+    log "WARNING: rule data refresh did not complete; existing subscription config and last-known-good rule files were preserved where available."
   fi
 }
 
@@ -933,11 +951,16 @@ run_config_wizard() {
   dest_sites="$(tty_prompt "REALITY dest sites, comma-separated (one per node, rotated)" "${REALITY_DEST_SITES:-$DEFAULT_REALITY_DEST_SITES}")"
   REALITY_DEST_SITES="${REALITY_DEST_SITES:-$dest_sites}"
 
-  if tty_yes_no "Enable Hysteria2 now? It needs a real TLS certificate for best security" "n"; then
-    ENABLE_HYSTERIA=1
-    HYSTERIA_PORT="${HYSTERIA_PORT:-$(tty_prompt "Hysteria2 UDP port" "8443")}"
-    TLS_CERT_FILE="${TLS_CERT_FILE:-$(tty_prompt "TLS cert path inside container/host, e.g. /root/cert/fullchain.pem" "${TLS_CERT_FILE:-}")}"
-    TLS_KEY_FILE="${TLS_KEY_FILE:-$(tty_prompt "TLS key path inside container/host, e.g. /root/cert/privkey.pem" "${TLS_KEY_FILE:-}")}"
+  if [ -z "${ENABLE_HYSTERIA_BACKUP_NODES+x}" ]; then
+    if tty_yes_no "Enable Hysteria2 backup nodes for VLESS/Trojan? It requires a real TLS certificate" "n"; then
+      ENABLE_HYSTERIA_BACKUP_NODES=1
+      ENABLE_HYSTERIA=1
+      HYSTERIA_PORT="${HYSTERIA_PORT:-$(tty_prompt "Hysteria2 UDP port" "8443")}"
+      TLS_CERT_FILE="${TLS_CERT_FILE:-$(tty_prompt "TLS cert path inside container/host, e.g. /root/cert/fullchain.pem" "${TLS_CERT_FILE:-}")}"
+      TLS_KEY_FILE="${TLS_KEY_FILE:-$(tty_prompt "TLS key path inside container/host, e.g. /root/cert/privkey.pem" "${TLS_KEY_FILE:-}")}"
+    else
+      ENABLE_HYSTERIA_BACKUP_NODES=0
+    fi
   fi
 
   if tty_yes_no "Enable Trojan WS TLS now? It needs a real TLS certificate for best security" "n"; then
@@ -1090,8 +1113,8 @@ apply_existing_env_overrides() {
   ensure_env_var SERVER_ADDR "${server_addr_default:-127.0.0.1}"
   ensure_env_var REALITY_PORT "443"
   ensure_env_var VLESS_NODE_COUNT "10"
-  ensure_env_var REALITY_TARGET "www.cloudflare.com:443"
-  ensure_env_var REALITY_SERVER_NAMES "www.cloudflare.com,cloudflare.com"
+  ensure_env_var REALITY_TARGET "www.intel.com:443"
+  ensure_env_var REALITY_SERVER_NAMES "www.intel.com"
   ensure_env_var REALITY_DEST_SITES "$DEFAULT_REALITY_DEST_SITES"
   ensure_env_var REALITY_SPIDER_X "/"
   ensure_env_var REALITY_MIN_CLIENT_VERSION "1.8.2"
@@ -1106,6 +1129,7 @@ apply_existing_env_overrides() {
   ensure_env_var TROJAN_PORT "9443"
   ensure_env_var HYSTERIA_PORT "8443"
   ensure_env_var ENABLE_BACKUP_NODES "1"
+  ensure_env_var ENABLE_HYSTERIA_BACKUP_NODES "1"
   ensure_env_var ENABLE_AUTO_MAINTENANCE "1"
   ensure_env_var HYSTERIA_OBFS_TYPE "salamander"
   ensure_env_var ENABLE_ADSPOWER_PROXY "0"
@@ -1119,7 +1143,10 @@ apply_existing_env_overrides() {
   ensure_env_var PROTOCOL_GUARD_ACTION "disable"
   ensure_env_var ENABLE_PROTOCOL_GUARD "1"
   ensure_env_var ENABLE_SSH_HARDENING "1"
-  ensure_env_var SSH_PASSWORD_AUTH "1"
+  ensure_env_var SSH_PASSWORD_AUTH "preserve"
+  ensure_env_var CN_TRAFFIC_MODE "direct"
+  ensure_env_var CLASH_ALLOW_LAN "0"
+  ensure_env_var CLASH_DNS_LISTEN "127.0.0.1:1053"
   ensure_env_var ENABLE_FAIL2BAN "1"
   ensure_env_var ENABLE_UNATTENDED_UPGRADES "1"
   ensure_env_var SECURITY_ALLOWED_PUBLIC_TUNNEL_PORTS ""
@@ -1209,8 +1236,8 @@ WEB_BASE_PATH=${base_path}
 
 SERVER_ADDR=${SERVER_ADDR:-${server_addr_default}}
 REALITY_PORT=${REALITY_PORT:-443}
-REALITY_TARGET=${REALITY_TARGET:-www.cloudflare.com:443}
-REALITY_SERVER_NAMES=${REALITY_SERVER_NAMES:-www.cloudflare.com,cloudflare.com}
+REALITY_TARGET=${REALITY_TARGET:-www.intel.com:443}
+REALITY_SERVER_NAMES=${REALITY_SERVER_NAMES:-www.intel.com}
 REALITY_DEST_SITES=${REALITY_DEST_SITES:-$DEFAULT_REALITY_DEST_SITES}
 REALITY_SPIDER_X=${REALITY_SPIDER_X:-/}
 REALITY_MIN_CLIENT_VERSION=${REALITY_MIN_CLIENT_VERSION:-1.8.2}
@@ -1226,6 +1253,7 @@ ALL_NODES_SUB_ID=${all_nodes_sub_id}
 DEFAULT_SUB_ID=${default_sub_id}
 ENABLE_HYSTERIA=${ENABLE_HYSTERIA:-0}
 ENABLE_BACKUP_NODES=${ENABLE_BACKUP_NODES:-1}
+ENABLE_HYSTERIA_BACKUP_NODES=${ENABLE_HYSTERIA_BACKUP_NODES:-1}
 ENABLE_AUTO_MAINTENANCE=${ENABLE_AUTO_MAINTENANCE:-1}
 HYSTERIA_OBFS_TYPE=${HYSTERIA_OBFS_TYPE:-salamander}
 ENABLE_TROJAN=${ENABLE_TROJAN:-0}
@@ -1258,7 +1286,10 @@ PROTOCOL_GUARD_ACTION=${PROTOCOL_GUARD_ACTION:-disable}
 ENABLE_PROTOCOL_GUARD=${ENABLE_PROTOCOL_GUARD:-1}
 REQUIRE_SECURE_TRANSPORT=${REQUIRE_SECURE_TRANSPORT:-1}
 ENABLE_SSH_HARDENING=${ENABLE_SSH_HARDENING:-1}
-SSH_PASSWORD_AUTH=${SSH_PASSWORD_AUTH:-1}
+SSH_PASSWORD_AUTH=${SSH_PASSWORD_AUTH:-preserve}
+CN_TRAFFIC_MODE=${CN_TRAFFIC_MODE:-direct}
+CLASH_ALLOW_LAN=${CLASH_ALLOW_LAN:-0}
+CLASH_DNS_LISTEN=${CLASH_DNS_LISTEN:-127.0.0.1:1053}
 ENABLE_FAIL2BAN=${ENABLE_FAIL2BAN:-1}
 ENABLE_UNATTENDED_UPGRADES=${ENABLE_UNATTENDED_UPGRADES:-1}
 SECURITY_ALLOWED_PUBLIC_TUNNEL_PORTS=${SECURITY_ALLOWED_PUBLIC_TUNNEL_PORTS:-}
@@ -1511,8 +1542,10 @@ $(if [ -s "${INSTALL_DIR}/runtime/reality-dest-sites.txt" ]; then awk '{ printf 
     enable it only if you need it for a fingerprint browser.
   - Shadowsocks-2022 is OFF by default (its traffic pattern is the easiest to
     fingerprint); enable it only if you need it.
-  - Hysteria2 (QUIC + TLS 1.3) is an optional second protocol for UDP transport
-    diversity; it is OFF by default.
+  - Hysteria2 (QUIC + TLS 1.3 + Salamander) is provisioned as a per-node backup
+    for managed VLESS/Trojan clients when ENABLE_HYSTERIA_BACKUP_NODES=1 and a
+    trusted TLS certificate is available; set it to 0 to disable. The standalone
+    Hysteria2 protocol can also be enabled with ENABLE_HYSTERIA=1.
   - VMess and plaintext (no TLS/REALITY) nodes are never generated; the
     protocol guard disables them if they appear.
   - REALITY on port 443 is the recommended next step (stealthiest); it needs
@@ -1649,7 +1682,8 @@ $(if [ -s "${INSTALL_DIR}/runtime/reality-dest-sites.txt" ]; then awk '{ printf 
 
 16) Security hardening checklist
   Applied automatically by the installer:
-    - SSH password login ON by default (SSH_PASSWORD_AUTH=1); set 0 with a root public key present to disable it
+    - SSH authentication policy preserves the OS setting by default; set SSH_PASSWORD_AUTH=0 only after verifying key login in a second session, or set 1 to explicitly enable password login
+    - Clash client config defaults to China DIRECT, local-only DNS, and LAN sharing OFF; strict CN blocking is opt-in with CN_TRAFFIC_MODE=reject
     - fail2ban sshd jail (ufw ban, 5 failures in 10 min -> 1h ban)
     - unattended security updates
     - UFW enabled with default-deny incoming
@@ -1748,6 +1782,7 @@ main() {
   configure_xui_builtin_subscription
   configure_subscription
   sync_rules_names
+  configure_clash_rules
   configure_amazon_global
 
   write_install_summary

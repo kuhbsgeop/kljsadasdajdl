@@ -10,6 +10,7 @@ MINIMAL_RULES = """port: 7890
 proxies:
   - {name: 测试3ip, server: example.com, port: 443, type: vmess, uuid: 00000000-0000-0000-0000-000000000000, alterId: 0, cipher: auto, tls: true}
   - {name: 测试4域名, server: example.com, port: 443, type: vmess, uuid: 00000000-0000-0000-0000-000000000000, alterId: 0, cipher: auto, tls: true}
+  - {name: old-hk-node, server: old.example.com, port: 443, type: vmess, uuid: 00000000-0000-0000-0000-000000000000, alterId: 0, cipher: auto, tls: true}
 proxy-groups:
   - name: 🚀 手动切换
     type: select
@@ -37,6 +38,34 @@ proxy-groups:
     proxies:
       - 测试3ip
       - 测试4域名
+  - name: 🇭🇰 香港节点
+    type: url-test
+    proxies:
+      - old-hk-node
+  - name: 🇯🇵 日本节点
+    type: url-test
+    proxies:
+      - DIRECT
+  - name: 🇺🇲 美国节点
+    type: url-test
+    proxies:
+      - DIRECT
+  - name: 🇨🇳 台湾节点
+    type: url-test
+    proxies:
+      - DIRECT
+  - name: 🇸🇬 狮城节点
+    type: url-test
+    proxies:
+      - DIRECT
+  - name: 🇰🇷 韩国节点
+    type: url-test
+    proxies:
+      - DIRECT
+  - name: 🎥 奈飞节点
+    type: select
+    proxies:
+      - DIRECT
   - name: 📲 电报消息
     type: select
     proxies:
@@ -83,6 +112,28 @@ class SyncRulesNamesTests(unittest.TestCase):
         self.assertIn("- DIRECT", text)
         self.assertIn("电报消息", text)
         self.assertIn("🚀 手动切换", text)
+        self.assertIn("🇭🇰 香港节点", text)
+        self.assertIn("- 🚀 手动切换", text)
+        self.assertNotIn("old-hk-node", text)
+
+    def test_region_groups_use_matching_nodes_and_fallback_when_missing(self):
+        links = [
+            "vless://uuid1@1.2.3.4:8443?x=y#香港-HK-01",
+            "vless://uuid2@1.2.3.4:8444?x=y#日本-JP-01",
+            "vless://uuid3@1.2.3.4:8445?x=y#Netflix-01",
+        ]
+        result, text = self.run_sync(links)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hk = text.split("  - name: 🇭🇰 香港节点", 1)[1].split("  - name:", 1)[0]
+        jp = text.split("  - name: 🇯🇵 日本节点", 1)[1].split("  - name:", 1)[0]
+        us = text.split("  - name: 🇺🇲 美国节点", 1)[1].split("  - name:", 1)[0]
+        netflix = text.split("  - name: 🎥 奈飞节点", 1)[1].split("  - name:", 1)[0]
+        self.assertIn("香港-HK-01", hk)
+        self.assertNotIn("DIRECT", hk)
+        self.assertIn("日本-JP-01", jp)
+        self.assertIn("🚀 手动切换", us)
+        self.assertIn("Netflix-01", netflix)
+        self.assertNotIn("old-hk-node", text)
 
     def test_aborts_when_subscription_is_empty(self):
         result, _ = self.run_sync([])

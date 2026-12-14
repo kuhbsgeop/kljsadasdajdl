@@ -801,7 +801,7 @@ configure_firewall_ports() {
   if [ "${ENABLE_SHADOWSOCKS:-0}" = "1" ]; then
     ports+=("${SHADOWSOCKS_PORT:-8388}/tcp" "${SHADOWSOCKS_PORT:-8388}/udp")
   fi
-  if [ "${ENABLE_HYSTERIA:-0}" = "1" ]; then
+  if [ "${ENABLE_HYSTERIA:-0}" = "1" ] || [ "${ENABLE_HYSTERIA_BACKUP_NODES:-0}" = "1" ]; then
     ports+=("${HYSTERIA_PORT:-8443}/udp")
   fi
 

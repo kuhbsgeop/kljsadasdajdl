@@ -112,14 +112,15 @@ write_subscription_files() {
     cat > site/sub/config/3.5.yaml <<'EOF'
 port: 7890
 socks-port: 7891
-allow-lan: true
+allow-lan: false
 mode: Rule
 log-level: info
 external-controller: 127.0.0.1:9090
 dns:
   enable: true
   ipv6: false
-  listen: 0.0.0.0:1053
+  listen: 127.0.0.1:1053
+  respect-rules: true
   enhanced-mode: redir-host
   default-nameserver:
     - 223.5.5.5
@@ -508,12 +509,23 @@ refresh_links_from_api() {
   echo "Subscription API refresh did not complete yet; use the Web UI refresh button or run manage.sh refresh-links later." >&2
 }
 
+sync_subscription_rules() {
+  [ -s "site/subscriptions/${SUBSCRIPTION_TOKEN}.txt" ] || return 0
+  if [ -f scripts/sync_rules_names.py ]; then
+    python3 scripts/sync_rules_names.py . || echo "Warning: node-name/region-group sync did not complete." >&2
+  fi
+  if [ -f scripts/upgrade-clash-rules.py ]; then
+    python3 scripts/upgrade-clash-rules.py || echo "Warning: managed Clash routing/DNS rules could not be applied." >&2
+  fi
+}
+
 main() {
   ensure_xui_api_env
   write_subscription_files
   write_web_ui
   start_subscription_services
   refresh_links_from_api
+  sync_subscription_rules
   echo "Subscription web UI:"
   echo "  $(public_origin_hint)/sub/"
   echo "Forward web UI:"
@@ -533,6 +545,7 @@ main() {
 if [ "${1:-}" = "--refresh-only" ]; then
   ensure_xui_api_env
   refresh_links_from_api
+  sync_subscription_rules
   exit $?
 fi
 

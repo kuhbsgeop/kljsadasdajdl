@@ -41,6 +41,15 @@ SHORT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,32}$")
 MANAGED_SOURCE = "__xui_managed__"
 PUBLIC_REFRESH_LOCK = threading.Lock()
 PUBLIC_REFRESH_STATE = {"at": 0.0, "count": 0}
+REGION_GROUP_PATTERNS = {
+    "🇭🇰 香港节点": r"香港|Hong\s*Kong|HKG|(?<![A-Za-z])HK(?![A-Za-z])",
+    "🇯🇵 日本节点": r"日本|Japan|Tokyo|东京|Osaka|大阪|(?<![A-Za-z])JP(?![A-Za-z])",
+    "🇺🇲 美国节点": r"美国|United\s*States|USA|Los\s*Angeles|San\s*Jose|Seattle|New\s*York|Dallas|Chicago|(?<![A-Za-z])US(?![A-Za-z])",
+    "🇨🇳 台湾节点": r"台湾|Taiwan|Taipei|台北|(?<![A-Za-z])TW(?![A-Za-z])",
+    "🇸🇬 狮城节点": r"新加坡|Singapore|狮城|(?<![A-Za-z])SG(?![A-Za-z])",
+    "🇰🇷 韩国节点": r"韩国|Korea|Seoul|首尔|(?<![A-Za-z])KR(?![A-Za-z])",
+    "🎥 奈飞节点": r"奈飞|Netflix|流媒体|(?<![A-Za-z])NF(?![A-Za-z])",
+}
 
 
 def validate_remote_url(value):
@@ -1252,6 +1261,59 @@ def expand_proxy_group_references(config_text, expansions):
     return "\n".join(out) + "\n"
 
 
+def expand_region_proxy_groups(config_text, rendered_names, previous_names=None):
+    """Populate region groups from current node remarks; never leave DIRECT-only groups."""
+    lines = config_text.splitlines()
+    group_start = next((i for i, line in enumerate(lines) if line.strip() == "proxy-groups:" and not line.startswith(" ")), None)
+    if group_start is None:
+        return config_text
+    group_end = len(lines)
+    for i in range(group_start + 1, len(lines)):
+        if re.match(r"^[A-Za-z0-9_-][^:]*:\s*", lines[i]):
+            group_end = i
+            break
+    starts = [i for i in range(group_start + 1, group_end) if re.match(r"^  - name:\s*", lines[i])]
+    rendered_set = set(rendered_names)
+    known_node_names = rendered_set | set(previous_names or [])
+    fallback = "🚀 手动切换" if "🚀 手动切换" in config_text else "🚀 节点选择"
+    for index in reversed(range(len(starts))):
+        start = starts[index]
+        end = starts[index + 1] if index + 1 < len(starts) else group_end
+        raw_name = lines[start].split(":", 1)[1].strip()
+        group_name = strip_yaml_scalar(raw_name)
+        pattern = REGION_GROUP_PATTERNS.get(group_name)
+        if not pattern:
+            continue
+        matched = [name for name in rendered_names if re.search(pattern, name, re.IGNORECASE)]
+        members = matched or [fallback]
+        proxies_line = next(
+            (i for i in range(start + 1, end) if re.match(r"^\s{4}proxies:\s*$", lines[i])),
+            None,
+        )
+        if proxies_line is None:
+            indent = "      - "
+            lines[end:end] = ["    proxies:"] + [indent + q(name) for name in members]
+            group_end += 1 + len(members)
+            continue
+        item_end = proxies_line + 1
+        while item_end < end and re.match(r"^\s{6}-\s+", lines[item_end]):
+            item_end += 1
+        existing = []
+        for line in lines[proxies_line + 1:item_end]:
+            match = re.match(r"^(\s+-\s+)(.+?)\s*$", line)
+            if not match:
+                continue
+            value = strip_yaml_scalar(match.group(2))
+            if value in known_node_names or value == "DIRECT" or value.startswith("__REGION_"):
+                continue
+            existing.append(line)
+        indent = re.match(r"^(\s+-\s+)", lines[proxies_line + 1]).group(1) if item_end > proxies_line + 1 else "      - "
+        replacement = [indent + q(name) for name in members] + existing
+        lines[proxies_line + 1:item_end] = replacement
+        group_end += len(replacement) - (item_end - proxies_line - 1)
+    return "\n".join(lines) + "\n"
+
+
 def replace_proxies_block(config_text, proxy_lines):
     lines = config_text.splitlines()
     start = None
@@ -1290,7 +1352,8 @@ def render_clash_config(config_text, links):
         proxy_lines.append("  - {" + ", ".join(node) + "}")
 
     rendered = replace_proxies_block(config_text, proxy_lines)
-    return expand_proxy_group_references(rendered, proxy_group_expansions(names, rendered_names))
+    rendered = expand_proxy_group_references(rendered, proxy_group_expansions(names, rendered_names))
+    return expand_region_proxy_groups(rendered, rendered_names, names)
 
 
 def main():

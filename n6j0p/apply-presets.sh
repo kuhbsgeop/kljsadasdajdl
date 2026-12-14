@@ -8,7 +8,7 @@ cd "$ROOT_DIR"
 
 OVERRIDE_KEYS=(
   XUI_CONTAINER PANEL_PORT WEB_BASE_PATH SERVER_ADDR DOMAIN_NAMES SERVER_ALIASES DOMAIN_NODE_MODE
-  DOMAIN_PORT_MODE DOMAIN_PORT_START DOMAIN_PORT_STEP VLESS_NODE_COUNT ENABLE_BACKUP_NODES
+  DOMAIN_PORT_MODE DOMAIN_PORT_START DOMAIN_PORT_STEP VLESS_NODE_COUNT ENABLE_BACKUP_NODES ENABLE_HYSTERIA_BACKUP_NODES
   REALITY_PORT REALITY_DEST_SITES REALITY_TARGET REALITY_SERVER_NAMES REALITY_SPIDER_X REALITY_MIN_CLIENT_VERSION
   ENABLE_HYSTERIA ENABLE_TROJAN ENABLE_SHADOWSOCKS ALLOW_SELF_SIGNED_TLS
   HYSTERIA_PORT HYSTERIA_OBFS_TYPE HYSTERIA_OBFS_PASSWORD TROJAN_PORT SHADOWSOCKS_PORT TLS_CERT_FILE TLS_KEY_FILE TLS_SERVER_NAME
@@ -55,8 +55,9 @@ REALITY_MIN_CLIENT_VERSION="${REALITY_MIN_CLIENT_VERSION:-1.8.2}"
 # Default REALITY dest/SNI rotation list: each node gets a different
 # high-traffic site (dest is "<site>:443", SNI is the site) so nodes do not
 # share one fingerprint. Keep in sync with install.sh.
-DEFAULT_REALITY_DEST_SITES="www.cloudflare.com,www.microsoft.com,www.apple.com,www.amazon.com,www.github.com,www.bing.com,www.adobe.com,www.mozilla.org,www.ubuntu.com,www.oracle.com"
+DEFAULT_REALITY_DEST_SITES="www.intel.com,www.microsoft.com,www.apple.com,www.amazon.com,www.github.com,www.bing.com,www.adobe.com,www.mozilla.org,www.ubuntu.com,www.oracle.com"
 REALITY_DEST_SITES="${REALITY_DEST_SITES:-$DEFAULT_REALITY_DEST_SITES}"
+ENABLE_HYSTERIA_BACKUP_NODES="${ENABLE_HYSTERIA_BACKUP_NODES:-1}"
 ENABLE_ADSPOWER_PROXY="${ENABLE_ADSPOWER_PROXY:-0}"
 ADSPOWER_PROXY_PORT="${ADSPOWER_PROXY_PORT:-31081}"
 ADSPOWER_PROXY_REMARK="${ADSPOWER_PROXY_REMARK:-auto-adspower-mixed-${ADSPOWER_PROXY_PORT}}"
@@ -736,21 +737,152 @@ sync_reality_client_compatibility() {
   }
 }
 
+csv_contains_site() {
+  local csv="${1:-}" needle item
+  local -a items=()
+  needle="$(printf '%s' "${2:-}" | tr '[:upper:]' '[:lower:]')"
+  IFS=',' read -r -a items <<< "$csv"
+  for item in "${items[@]}"; do
+    item="${item//[[:space:]]/}"
+    item="$(printf '%s' "$item" | tr '[:upper:]' '[:lower:]')"
+    [ -n "$item" ] && [ "$item" = "$needle" ] && return 0
+  done
+  return 1
+}
+
+normalize_reality_dest_sites() {
+  local current="${REALITY_DEST_SITES:-$DEFAULT_REALITY_DEST_SITES}"
+  local original="$current" site lower_site replacement candidate required=1 domain_count existing_count response lower_target lower_names
+  local -a raw=() sites=()
+  local -a candidates=(www.intel.com www.debian.org www.ibm.com www.redhat.com www.suse.com www.cisco.com www.nvidia.com www.samsung.com www.hp.com www.lenovo.com)
+
+  if domain_port_mode_active; then
+    domain_count="$(domain_node_count)"
+    if [[ "${VLESS_NODE_COUNT:-1}" =~ ^[0-9]+$ ]] && [ "${VLESS_NODE_COUNT:-1}" -gt "$domain_count" ]; then
+      domain_count="$VLESS_NODE_COUNT"
+    fi
+    required="$domain_count"
+    if [ "${ENABLE_BACKUP_NODES:-1}" = "1" ]; then
+      required=$((required + 1))
+    fi
+  fi
+
+  response="$(api_get "/panel/api/inbounds/list" 2>/dev/null || true)"
+  if jq -e '.success == true and (.obj | type == "array")' <<< "$response" >/dev/null 2>&1; then
+    existing_count="$(jq '[.obj[]? | select(.protocol == "vless" and ((.remark // "") | test("^auto-vless-reality-[0-9]+$")))] | length' <<< "$response")"
+    if [ "$existing_count" -gt "$required" ]; then
+      required="$existing_count"
+    fi
+  fi
+
+  IFS=',' read -r -a raw <<< "$current"
+  for site in "${raw[@]}"; do
+    site="${site//[[:space:]]/}"
+    [ -n "$site" ] || continue
+    lower_site="$(printf '%s' "$site" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$lower_site" == *cloudflare.com || "$lower_site" == *cloudflare.net ]]; then
+      replacement=""
+      for candidate in "${candidates[@]}"; do
+        if ! csv_contains_site "$original" "$candidate" && ! csv_contains_site "$(IFS=,; printf '%s' "${sites[*]}")" "$candidate"; then
+          replacement="$candidate"
+          break
+        fi
+      done
+      [ -n "$replacement" ] || { echo "No safe replacement target is available for Cloudflare Reality SNI." >&2; return 1; }
+      echo "Replacing Cloudflare Reality target $site with $replacement."
+      site="$replacement"
+    fi
+    if ! csv_contains_site "$(IFS=,; printf '%s' "${sites[*]}")" "$site"; then
+      sites+=("$site")
+    fi
+  done
+
+  for candidate in "${candidates[@]}"; do
+    [ "${#sites[@]}" -ge "$required" ] && break
+    if ! csv_contains_site "$(IFS=,; printf '%s' "${sites[*]}")" "$candidate"; then
+      sites+=("$candidate")
+    fi
+  done
+  [ "${#sites[@]}" -ge "$required" ] || {
+    echo "REALITY_DEST_SITES has ${#sites[@]} unique entries but $required are required." >&2
+    return 1
+  }
+
+  REALITY_DEST_SITES_REQUIRED="$required"
+
+  REALITY_DEST_SITES="$(IFS=,; printf '%s' "${sites[*]}")"
+  if [ "$REALITY_DEST_SITES" != "$original" ]; then
+    set_env_var REALITY_DEST_SITES "$REALITY_DEST_SITES"
+    echo "Updated REALITY_DEST_SITES: Cloudflare removed; ${#sites[@]} unique destinations configured."
+  fi
+  lower_target="$(printf '%s' "${REALITY_TARGET:-}" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$lower_target" == *cloudflare* ]]; then
+    REALITY_TARGET="${sites[0]}:443"
+    set_env_var REALITY_TARGET "$REALITY_TARGET"
+  fi
+  lower_names="$(printf '%s' "${REALITY_SERVER_NAMES:-}" | tr '[:upper:]' '[:lower:]')"
+  if [[ "$lower_names" == *cloudflare* ]]; then
+    REALITY_SERVER_NAMES="${sites[0]}"
+    set_env_var REALITY_SERVER_NAMES "$REALITY_SERVER_NAMES"
+  fi
+}
+
+validate_reality_dest_sites() {
+  local site lower_site site_failed required validated_count
+  local -a sites=()
+  IFS=',' read -r -a sites <<< "${REALITY_DEST_SITES:-$DEFAULT_REALITY_DEST_SITES}"
+  mkdir -p runtime
+  : > runtime/reality-dest-sites.validated.txt
+  for site in "${sites[@]}"; do
+    site="${site//[[:space:]]/}"
+    [ -n "$site" ] || continue
+    site_failed=0
+    lower_site="$(printf '%s' "$site" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$lower_site" == *cloudflare.com || "$lower_site" == *cloudflare.net ]] || ! [[ "$site" =~ ^[A-Za-z0-9.-]+$ ]]; then
+      echo "Rejected unsafe or malformed Reality target: $site" >&2
+      continue
+    fi
+    if ! getent ahosts "$site" >/dev/null 2>&1; then
+      echo "Reality target DNS check failed: $site" >&2
+      continue
+    fi
+    if command -v timeout >/dev/null 2>&1; then
+      timeout 8 openssl s_client -connect "$site:443" -servername "$site" -verify_hostname "$site" -verify_return_error -brief </dev/null >/dev/null 2>&1 || site_failed=1
+    else
+      openssl s_client -connect "$site:443" -servername "$site" -verify_hostname "$site" -verify_return_error -brief </dev/null >/dev/null 2>&1 || site_failed=1
+    fi
+    if [ "$site_failed" = "1" ]; then
+      echo "Reality target TLS validation failed: $site" >&2
+    else
+      printf '%s\n' "$site" >> runtime/reality-dest-sites.validated.txt
+    fi
+  done
+  validated_count="$(wc -l < runtime/reality-dest-sites.validated.txt | tr -d ' ')"
+  required="${REALITY_DEST_SITES_REQUIRED:-1}"
+  if [ "$validated_count" -lt "$required" ]; then
+    echo "Only $validated_count Reality destinations passed validation; at least $required are required. No existing node settings were changed." >&2
+    return 1
+  fi
+  echo "Validated $validated_count REALITY destinations (minimum required: $required)."
+}
+
 # reality_dest_site <index>: the REALITY dest site for node <index>, rotating
-# through REALITY_DEST_SITES. dest is always "<site>:443" and serverNames is
-# [<site>], so dest and SNI always match. An empty list falls back to the
-# legacy single target (first of REALITY_SERVER_NAMES).
+# through validated REALITY_DEST_SITES. dest and serverNames always match.
 reality_dest_site() {
   local idx="$1"
-  local sites_csv="${REALITY_DEST_SITES:-$DEFAULT_REALITY_DEST_SITES}"
   local -a sites=()
-  local IFS=',' part
-  for part in $sites_csv; do
-    part="${part//[[:space:]]/}"
-    [ -n "$part" ] && sites+=("$part")
-  done
+  if [ -s runtime/reality-dest-sites.validated.txt ]; then
+    mapfile -t sites < runtime/reality-dest-sites.validated.txt
+  else
+    local sites_csv="${REALITY_DEST_SITES:-$DEFAULT_REALITY_DEST_SITES}" part
+    local IFS=','
+    for part in $sites_csv; do
+      part="${part//[[:space:]]/}"
+      [ -n "$part" ] && sites+=("$part")
+    done
+  fi
   if [ "${#sites[@]}" -eq 0 ]; then
-    first_csv "${REALITY_SERVER_NAMES:-www.cloudflare.com}"
+    first_csv "${REALITY_SERVER_NAMES:-www.intel.com}"
     return
   fi
   printf '%s' "${sites[$((idx % ${#sites[@]}))]}"
@@ -1023,8 +1155,79 @@ write_vless_reality() {
   fi
 }
 
+sync_managed_reality_targets() {
+  local response managed total idx inbound id remark current_target current_names lower_current_target lower_current_names site target file payload update_resp
+  local readback actual_target actual_names backup_done=0
+  [ -s runtime/reality-dest-sites.validated.txt ] || return 0
+
+  response="$(api_get "/panel/api/inbounds/list")"
+  jq -e '.success == true and (.obj | type == "array")' <<< "$response" >/dev/null || {
+    echo "Could not inspect existing inbounds before Reality target migration." >&2
+    return 1
+  }
+  managed="$(jq -c '[.obj[]? | select(.protocol == "vless" and ((.remark // "") | test("^auto-vless-reality-[0-9]+$")))] | sort_by(.port)' <<< "$response")"
+  total="$(jq 'length' <<< "$managed")"
+  [ "$total" -gt 0 ] || return 0
+  local validated_count
+  validated_count="$(wc -l < runtime/reality-dest-sites.validated.txt | tr -d ' ')"
+  [ "$total" -le "$validated_count" ] || {
+    echo "Only $validated_count Reality targets passed validation, but $total managed Reality inbounds exist." >&2
+    return 1
+  }
+
+  for ((idx=0; idx<total; idx++)); do
+    inbound="$(jq -c ".[$idx]" <<< "$managed")"
+    id="$(jq -r '.id' <<< "$inbound")"
+    remark="$(jq -r '.remark' <<< "$inbound")"
+    current_target="$(jq -r 'def asobj: if type == "string" then (fromjson? // {}) else (. // {}) end; (.streamSettings | asobj | .realitySettings // {}) as $r | ($r.target // $r.dest // "")' <<< "$inbound")"
+    current_names="$(jq -r 'def asobj: if type == "string" then (fromjson? // {}) else (. // {}) end; (.streamSettings | asobj | .realitySettings // {} | .serverNames // []) | join(",")' <<< "$inbound")"
+    lower_current_target="$(printf '%s' "$current_target" | tr '[:upper:]' '[:lower:]')"
+    lower_current_names="$(printf '%s' "$current_names" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$lower_current_target $lower_current_names" != *cloudflare.com* && "$lower_current_target $lower_current_names" != *cloudflare.net* ]]; then
+      continue
+    fi
+
+    site="$(reality_dest_site "$idx")"
+    target="${site}:443"
+    file="runtime/reality-target-${id}.json"
+    payload="$(jq -n --argjson inbound "$inbound" --arg target "$target" --arg sni "$site" '
+      def asobj: if type == "string" then (fromjson? // {}) else (. // {}) end;
+      $inbound
+      | .settings = (.settings | asobj)
+      | .streamSettings = (.streamSettings | asobj)
+      | .sniffing = (.sniffing | asobj)
+      | .streamSettings.realitySettings = (
+          (.streamSettings.realitySettings // {})
+          | if has("target") then .target = $target else .dest = $target end
+          | .serverNames = [$sni]
+        )
+      | {id, enable, remark, listen, port, shareAddr, shareAddrStrategy, protocol, expiryTime, total, trafficReset, settings, streamSettings, sniffing}
+    ')" || return 1
+    printf '%s' "$payload" > "$file"
+    chmod 600 "$file"
+    if [ "$backup_done" = "0" ]; then
+      backup_xui_database
+      backup_done=1
+    fi
+    update_resp="$(api_post_json "/panel/api/inbounds/update/$id" "$file")"
+    printf '%s' "$update_resp" | jq -e '.success == true' >/dev/null || {
+      echo "Reality target update failed for $remark; database backup is available." >&2
+      return 1
+    }
+
+    readback="$(api_get "/panel/api/inbounds/list")"
+    actual_target="$(jq -r --arg remark "$remark" 'def asobj: if type == "string" then (fromjson? // {}) else (. // {}) end; .obj[]? | select(.remark == $remark) | (.streamSettings | asobj | .realitySettings // {}) as $r | ($r.target // $r.dest // "")' <<< "$readback" | head -n 1)"
+    actual_names="$(jq -r --arg remark "$remark" 'def asobj: if type == "string" then (fromjson? // {}) else (. // {}) end; .obj[]? | select(.remark == $remark) | (.streamSettings | asobj | .realitySettings // {} | .serverNames // []) | join(",")' <<< "$readback" | head -n 1)"
+    [ "$actual_target" = "$target" ] && [ "$actual_names" = "$site" ] || {
+      echo "Reality target verification failed for $remark." >&2
+      return 1
+    }
+    echo "Replaced Cloudflare Reality target for $remark with $target."
+  done
+}
+
 write_hysteria2_optional() {
-  if [ "${ENABLE_HYSTERIA:-0}" != "1" ]; then
+  if [ "${ENABLE_HYSTERIA:-0}" != "1" ] && [ "${ENABLE_HYSTERIA_BACKUP_NODES:-1}" != "1" ]; then
     return 0
   fi
   if [ "${ALLOW_SELF_SIGNED_TLS:-0}" != "1" ] && { [ -z "${TLS_CERT_FILE:-}" ] || [ -z "${TLS_KEY_FILE:-}" ]; }; then
@@ -1032,7 +1235,7 @@ write_hysteria2_optional() {
     return
   fi
 
-  local cert_file key_file remark auth sub_id file obfs_type obfs_password obfs_query
+  local cert_file key_file remark auth sub_id file obfs_type obfs_password obfs_password_encoded obfs_query comment
   if [ -n "${TLS_CERT_FILE:-}" ] && [ -n "${TLS_KEY_FILE:-}" ]; then
     cert_file="$TLS_CERT_FILE"
     key_file="$TLS_KEY_FILE"
@@ -1044,7 +1247,7 @@ write_hysteria2_optional() {
 
   remark="auto-hysteria2-${HYSTERIA_PORT:-8443}"
   ensure_hysteria_obfs_password "$remark"
-  obfs_type="${HYSTERIA_OBFS_TYPE:-none}"
+  obfs_type="${HYSTERIA_OBFS_TYPE:-salamander}"
   obfs_password="${HYSTERIA_OBFS_PASSWORD:-}"
   auth="$(rand_b64 24)"
   sub_id="${ALL_NODES_SUB_ID:-$DEFAULT_SUB_ID}"
@@ -1057,6 +1260,7 @@ write_hysteria2_optional() {
     --arg auth "$auth" \
     --arg email "me-hysteria2-${PRESET_CLIENT_SUFFIX}" \
     --arg subId "$sub_id" \
+    --arg comment "domain-node:${SERVER_ADDR:-${TLS_SERVER_NAME:-localhost}}; generated by 3xui-selfhost-kit" \
     --arg certFile "$cert_file" \
     --arg keyFile "$key_file" \
     --arg sni "${TLS_SERVER_NAME:-${SERVER_ADDR:-localhost}}" \
@@ -1084,7 +1288,7 @@ write_hysteria2_optional() {
           enable: true,
           tgId: 0,
           subId: $subId,
-          comment: "generated by 3xui-selfhost-kit",
+          comment: $comment,
           reset: 0
         }]
       },
@@ -1131,13 +1335,208 @@ write_hysteria2_optional() {
     {
       obfs_query=""
       if [ "$obfs_type" = "salamander" ]; then
-        obfs_query="&obfs=salamander&obfs-password=${obfs_password}"
+        obfs_password_encoded="$(jq -rn --arg value "$obfs_password" '$value | @uri')"
+        obfs_query="&obfs=salamander&obfs-password=${obfs_password_encoded}"
       fi
       echo "Hysteria2"
       echo "hysteria2://${auth}@${SERVER_ADDR:-YOUR_SERVER_IP}:${HYSTERIA_PORT:-8443}?security=tls&sni=${TLS_SERVER_NAME:-${SERVER_ADDR:-localhost}}&alpn=h3${obfs_query}#${remark}"
       echo
     } >> runtime/client-links.txt
   fi
+}
+
+make_hysteria2_backup_client_spec() {
+  local protocol="$1" domain="$2" port="$3" parent_remark="$4"
+  local email auth comment sub_id
+  email="me-hysteria2-backup-${protocol}-${port}-${PRESET_CLIENT_SUFFIX:-kit}"
+  auth="$(openssl rand -hex 24)"
+  comment="domain-node:${domain}; backup-of:${parent_remark}; generated by 3xui-selfhost-kit"
+  sub_id="${ALL_NODES_SUB_ID:-$DEFAULT_SUB_ID}"
+  jq -n \
+    --arg auth "$auth" \
+    --arg email "$email" \
+    --arg comment "$comment" \
+    --arg subId "$sub_id" \
+    '{
+      auth: $auth,
+      email: $email,
+      limitIp: 0,
+      totalGB: 0,
+      expiryTime: 0,
+      enable: true,
+      tgId: 0,
+      subId: $subId,
+      comment: $comment,
+      reset: 0
+    }'
+}
+
+build_hysteria2_backup_client_specs() {
+  local specs='[]' vless_json trojan_json spec domain port client
+  [ "${ENABLE_HYSTERIA_BACKUP_NODES:-1}" = "1" ] || { printf '%s' "$specs"; return 0; }
+  [ "${ENABLE_BACKUP_NODES:-1}" = "1" ] || { printf '%s' "$specs"; return 0; }
+
+  vless_json="$(build_vless_domain_client_specs)"
+  if domain_port_mode_active; then
+    while IFS= read -r spec; do
+      [ -n "$spec" ] || continue
+      domain="$(jq -r '.domain // empty' <<< "$spec")"
+      port="$(jq -r '.port // empty' <<< "$spec")"
+      [ -n "$domain" ] && [ -n "$port" ] || continue
+      client="$(make_hysteria2_backup_client_spec vless "$domain" "$port" "auto-vless-reality-$port")"
+      specs="$(jq -c --argjson client "$client" '. + [$client]' <<< "$specs")"
+    done < <(jq -c '.[] | select((.backup // false) != true)' <<< "$vless_json")
+  else
+    spec="$(jq -c '[.[] | select((.backup // false) != true)][0] // empty' <<< "$vless_json")"
+    if [ -n "$spec" ]; then
+      domain="$(jq -r '.domain // empty' <<< "$spec")"
+      port="$(jq -r '.port // empty' <<< "$spec")"
+      if [ -n "$domain" ] && [ -n "$port" ]; then
+        client="$(make_hysteria2_backup_client_spec vless "$domain" "$port" "auto-vless-reality-$port")"
+        specs="$(jq -c --argjson client "$client" '. + [$client]' <<< "$specs")"
+      fi
+    fi
+  fi
+
+  if [ "${ENABLE_TROJAN:-1}" = "1" ]; then
+    trojan_json="$(build_trojan_domain_client_specs)"
+    if domain_port_mode_active; then
+      while IFS= read -r spec; do
+        [ -n "$spec" ] || continue
+        domain="$(jq -r '.domain // empty' <<< "$spec")"
+        port="$(jq -r '.port // empty' <<< "$spec")"
+        [ -n "$domain" ] && [ -n "$port" ] || continue
+        client="$(make_hysteria2_backup_client_spec trojan "$domain" "$port" "auto-trojan-ws-tls-$port")"
+        specs="$(jq -c --argjson client "$client" '. + [$client]' <<< "$specs")"
+      done < <(jq -c '.[] | select((.backup // false) != true)' <<< "$trojan_json")
+    else
+      spec="$(jq -c '[.[] | select((.backup // false) != true)][0] // empty' <<< "$trojan_json")"
+      if [ -n "$spec" ]; then
+        domain="$(jq -r '.domain // empty' <<< "$spec")"
+        port="$(jq -r '.port // empty' <<< "$spec")"
+        if [ -n "$domain" ] && [ -n "$port" ]; then
+          client="$(make_hysteria2_backup_client_spec trojan "$domain" "$port" "auto-trojan-ws-tls-$port")"
+          specs="$(jq -c --argjson client "$client" '. + [$client]' <<< "$specs")"
+        fi
+      fi
+    fi
+  fi
+  printf '%s' "$specs"
+}
+
+sync_hysteria2_backup_clients() {
+  HY2_BACKUP_CLIENTS_CHANGED=0
+  [ "${ENABLE_HYSTERIA_BACKUP_NODES:-1}" = "1" ] || return 0
+  [ "${ENABLE_BACKUP_NODES:-1}" = "1" ] || return 0
+  if [ -z "${HYSTERIA_OBFS_TYPE:-}" ] || [ "${HYSTERIA_OBFS_TYPE}" = "none" ]; then
+    echo "Enabling Salamander for the managed Hysteria2 backup inbound."
+    HYSTERIA_OBFS_TYPE="salamander"
+    set_env_var HYSTERIA_OBFS_TYPE "salamander"
+  elif [ "${HYSTERIA_OBFS_TYPE:-salamander}" != "salamander" ]; then
+    echo "Skipping per-node HY2 backups: unsupported HYSTERIA_OBFS_TYPE=${HYSTERIA_OBFS_TYPE}." >&2
+    return 0
+  fi
+  if [ -z "${TLS_CERT_FILE:-}" ] || [ -z "${TLS_KEY_FILE:-}" ] || [ -z "${TLS_SERVER_NAME:-}" ]; then
+    echo "Skipping per-node HY2 backups: a trusted TLS certificate and TLS_SERVER_NAME are required."
+    return 0
+  fi
+  if ! docker exec "${XUI_CONTAINER:-3xui}" test -s "$TLS_CERT_FILE" >/dev/null 2>&1 || ! docker exec "${XUI_CONTAINER:-3xui}" test -s "$TLS_KEY_FILE" >/dev/null 2>&1; then
+    echo "Skipping per-node HY2 backups: the configured TLS certificate/key are not readable inside the 3x-ui container."
+    return 0
+  fi
+
+  local remark response inbound id stream mask specs expected_count old_clients new_clients payload file update_resp
+  local readback actual_count duplicate_auths actual_emails missing_count updated=0
+  remark="auto-hysteria2-${HYSTERIA_PORT:-8443}"
+  if ! inbound_exists "$remark"; then
+    write_hysteria2_optional
+  fi
+  response="$(api_get "/panel/api/inbounds/list")"
+  inbound="$(jq -c --arg remark "$remark" '.obj[]? | select(.remark == $remark and .protocol == "hysteria")' <<< "$response" | head -n 1)"
+  if [ -z "$inbound" ]; then
+    echo "Skipping per-node HY2 backups: Hysteria2 inbound $remark is not available."
+    return 0
+  fi
+
+  stream="$(jq -c 'def asobj: if type == "string" then (fromjson? // {}) else (. // {}) end; .streamSettings | asobj' <<< "$inbound")"
+  mask="$(jq -r '.finalmask.udp[]? | select(.type == "salamander") | .settings.password // empty' <<< "$stream" | head -n 1)"
+  if [ -z "$mask" ]; then
+    ensure_hysteria_obfs_password "$remark"
+    backup_xui_database
+    update_existing_hysteria_obfs "$remark" || {
+      echo "Could not enable Salamander obfuscation on $remark; no backup clients were added." >&2
+      return 1
+    }
+    HY2_BACKUP_CLIENTS_CHANGED=1
+    response="$(api_get "/panel/api/inbounds/list")"
+    inbound="$(jq -c --arg remark "$remark" '.obj[]? | select(.remark == $remark and .protocol == "hysteria")' <<< "$response" | head -n 1)"
+    [ -n "$inbound" ] || return 1
+  fi
+
+  specs="$(build_hysteria2_backup_client_specs)"
+  expected_count="$(jq 'length' <<< "$specs")"
+  [ "$expected_count" -gt 0 ] || {
+    echo "No eligible VLESS/Trojan primary nodes were found for HY2 backup clients."
+    return 0
+  }
+
+  id="$(jq -r '.id' <<< "$inbound")"
+  old_clients="$(jq -S -c 'def asobj: if type == "string" then (fromjson? // {}) else (. // {}) end; (.settings | asobj | .clients // [])' <<< "$inbound")"
+  payload="$(jq -n --argjson inbound "$inbound" --argjson specs "$specs" --arg server "${SERVER_ADDR:-$TLS_SERVER_NAME}" '
+    def asobj: if type == "string" then (fromjson? // {}) else (. // {}) end;
+    $inbound
+    | .settings = (.settings | asobj)
+    | .streamSettings = (.streamSettings | asobj)
+    | .sniffing = (.sniffing | asobj)
+    | .settings.clients = (
+        (.settings.clients // [])
+        | map(
+            if ((.email // "") | startswith("me-hysteria2-"))
+               and ((.email // "") | startswith("me-hysteria2-backup-") | not)
+               and ((.comment // "") | startswith("domain-node:") | not)
+            then .comment = ("domain-node:" + $server + "; generated by 3xui-selfhost-kit")
+            else . end
+          )
+        | reduce $specs[] as $spec (.;
+            if any(.[]; .email == $spec.email)
+            then map(if .email == $spec.email then .comment = $spec.comment | .subId = $spec.subId else . end)
+            else . + [$spec]
+            end
+          )
+      )
+    | {id, enable, remark, listen, port, shareAddr, shareAddrStrategy, protocol, expiryTime, total, trafficReset, settings, streamSettings, sniffing}
+  ')" || return 1
+  new_clients="$(jq -S -c '.settings.clients // []' <<< "$payload")"
+  if [ "$old_clients" != "$new_clients" ]; then
+    file="runtime/hysteria2-backup-clients-${id}.json"
+    printf '%s' "$payload" > "$file"
+    chmod 600 "$file"
+    backup_xui_database
+    update_resp="$(api_post_json "/panel/api/inbounds/update/$id" "$file")"
+    printf '%s' "$update_resp" | jq -e '.success == true' >/dev/null || {
+      echo "Could not update HY2 backup clients on $remark; database backup is available." >&2
+      return 1
+    }
+    updated=1
+  fi
+
+  readback="$(api_get "/panel/api/inbounds/list")"
+  actual_emails="$(jq -c --arg remark "$remark" 'def asobj: if type == "string" then (fromjson? // {}) else (. // {}) end; [.obj[]? | select(.remark == $remark) | (.settings | asobj | .clients[]? | select((.email // "") | startswith("me-hysteria2-backup-")) | .email)] | unique' <<< "$readback")"
+  actual_count="$(jq 'length' <<< "$actual_emails")"
+  missing_count="$(jq -n --argjson specs "$specs" --argjson actual "$actual_emails" '[ $specs[] | select(.email as $email | ($actual | index($email)) == null) ] | length')"
+  duplicate_auths="$(jq -r --arg remark "$remark" 'def asobj: if type == "string" then (fromjson? // {}) else (. // {}) end; .obj[]? | select(.remark == $remark) | (.settings | asobj | .clients[]? | .auth // empty)' <<< "$readback" | sort | uniq -d | wc -l | tr -d ' ')"
+  [ "$missing_count" = "0" ] || {
+    echo "HY2 backup client verification failed: $missing_count expected client(s) are missing from the live inbound." >&2
+    return 1
+  }
+  [ "$duplicate_auths" = "0" ] || {
+    echo "HY2 backup client verification failed: duplicate authentication values were detected." >&2
+    return 1
+  }
+  if [ "$updated" = "1" ]; then
+    HY2_BACKUP_CLIENTS_CHANGED=1
+  fi
+  echo "Verified $actual_count individually authenticated HY2 backup clients on UDP port ${HYSTERIA_PORT:-8443} (one per VLESS/Trojan primary)."
 }
 
 write_trojan_per_domain() {
@@ -1974,6 +2373,11 @@ run_hysteria2_only() {
     changed=1
   fi
 
+  sync_hysteria2_backup_clients
+  if [ "${HY2_BACKUP_CLIENTS_CHANGED:-0}" = "1" ]; then
+    changed=1
+  fi
+
   write_panel_links
   if grep -q '^hysteria2://' runtime/panel-all-links.txt 2>/dev/null; then
     {
@@ -2023,9 +2427,12 @@ if [ "${1:-}" = "--backups-only" ]; then
   ENABLE_BACKUP_NODES=1
   BACKUPS_ONLY=1
   wait_api
+  normalize_reality_dest_sites
+  validate_reality_dest_sites
   domain_port_mode_active || { echo "Backup provisioning requires domain port mode." >&2; exit 1; }
   write_vless_reality_per_domain
   if [ "${ENABLE_TROJAN:-0}" = "1" ]; then write_trojan_per_domain; fi
+  sync_hysteria2_backup_clients
   sync_managed_firewall
   write_panel_links
   api_post_form "/panel/api/server/restartXrayService" | jq -e '.success == true' >/dev/null
@@ -2035,6 +2442,9 @@ fi
 : > runtime/client-links.txt
 : > runtime/reality-dest-sites.txt
 wait_api
+normalize_reality_dest_sites
+validate_reality_dest_sites
+sync_managed_reality_targets
 write_vless_reality
 sync_reality_client_compatibility
 write_hysteria2_optional
@@ -2044,6 +2454,7 @@ write_adspower_proxy_optional
 write_dokodemo_optional
 apply_chain_optional
 sync_all_subscription_id
+sync_hysteria2_backup_clients
 
 write_panel_links
 chmod 600 runtime/panel-all-links.txt 2>/dev/null || true

@@ -68,12 +68,15 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertIn("authorized_keys", setup)
         self.assertIn("password login was NOT disabled", setup)
 
-    def test_ssh_password_auth_on_by_default(self):
+    def test_ssh_password_auth_policy_is_preserved_by_default(self):
         setup = INSTALL.split("harden_ssh() {", 1)[1]
         setup = setup.split("install_fail2ban() {", 1)[0]
-        self.assertIn("SSH_PASSWORD_AUTH:-1", setup)
+        self.assertIn("SSH_PASSWORD_AUTH:-preserve", setup)
         self.assertIn("PasswordAuthentication yes", setup)
-        self.assertIn("PermitRootLogin yes", setup)
+        self.assertIn("PasswordAuthentication no", setup)
+        self.assertIn("PermitRootLogin prohibit-password", setup)
+        self.assertIn("SSH password/root-login policy is preserved", setup)
+        self.assertIn("No SSH public key found", setup)
 
     def test_panel_binds_public_ip_by_default(self):
         self.assertIn('ensure_env_var PANEL_LISTEN_IP "0.0.0.0"', INSTALL)
@@ -102,6 +105,8 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertIn("scripts/sync_rules_names.py", INSTALL)
         self.assertIn("  sync_rules_names\n", INSTALL)
         self.assertIn('"scripts/sync_rules_names.py"', INSTALL)
+        self.assertIn("configure_clash_rules() {", INSTALL)
+        self.assertIn("  configure_clash_rules\n", INSTALL)
 
     def test_python3_is_a_base_tool(self):
         self.assertIn("for bin in curl openssl jq tar python3; do", INSTALL)
@@ -111,6 +116,9 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertIn("\ndns:\n", rules)
         self.assertIn("enhanced-mode: redir-host", rules)
         self.assertIn("fallback-filter:", rules)
+        self.assertIn("allow-lan: false", rules)
+        self.assertIn("listen: 127.0.0.1:1053", rules)
+        self.assertIn("respect-rules: true", rules)
 
     def test_vless_node_count_pads_no_domain_install(self):
         specs = APPLY_PRESETS.split(
@@ -139,7 +147,7 @@ class SecurityHardeningTests(unittest.TestCase):
         heredoc = heredoc.split("cat > .env <<EOF", 1)[1]
         heredoc = heredoc.split("\nEOF", 1)[0]
         self.assertIn("VLESS_NODE_COUNT=${VLESS_NODE_COUNT:-10}", heredoc)
-        self.assertIn("SSH_PASSWORD_AUTH=${SSH_PASSWORD_AUTH:-1}", heredoc)
+        self.assertIn("SSH_PASSWORD_AUTH=${SSH_PASSWORD_AUTH:-preserve}", heredoc)
 
     def test_builtin_subscription_runs_without_domain(self):
         fn = INSTALL.split("configure_xui_builtin_subscription() {", 1)[1]
@@ -185,7 +193,27 @@ class SecurityHardeningTests(unittest.TestCase):
         ):
             with self.subTest(key=key):
                 self.assertIn(key, INSTALL)
-                self.assertIn(f'ensure_env_var {key} "1"', INSTALL)
+            expected = "preserve" if key == "SSH_PASSWORD_AUTH" else "1"
+            self.assertIn(f'ensure_env_var {key} "{expected}"', INSTALL)
+
+    def test_managed_clash_rules_are_in_install_update_and_daily_maintenance(self):
+        self.assertIn('"scripts/upgrade-clash-rules.py"', INSTALL)
+        self.assertIn('"scripts/upgrade-clash-rules.py"', SAFE_UPDATE)
+        self.assertIn("python3 scripts/upgrade-clash-rules.py --refresh", INSTALL)
+        self.assertIn("./scripts/reconcile.sh", SAFE_UPDATE)
+        self.assertIn("python3 scripts/upgrade-clash-rules.py --refresh", (ROOT / "n6j0p" / "reconcile.sh").read_text())
+        self.assertIn("scripts/upgrade-clash-rules.py --refresh", (ROOT / "n6j0p" / "auto-maintenance.sh").read_text())
+        self.assertIn("CN_TRAFFIC_MODE", INSTALL)
+        self.assertIn("CLASH_DNS_LISTEN", INSTALL)
+        subscription = (ROOT / "n6j0p" / "subscription.sh").read_text()
+        self.assertIn("sync_subscription_rules() {", subscription)
+        self.assertIn("python3 scripts/sync_rules_names.py .", subscription)
+        self.assertIn("python3 scripts/upgrade-clash-rules.py", subscription)
+
+    def test_security_check_audits_clash_dns_and_cn_policy(self):
+        self.assertIn("check_clash_subscription()", SECURITY_CHECK_TEXT)
+        self.assertIn("LAN sharing is disabled", SECURITY_CHECK_TEXT)
+        self.assertIn("mainland China destinations use DIRECT by default", SECURITY_CHECK_TEXT)
 
     def test_tunnel_forward_defaults_to_localhost(self):
         self.assertIn('listen="${listen:-127.0.0.1}"', APPLY_PRESETS)

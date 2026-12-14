@@ -4,7 +4,7 @@
 
 一键安装会在装完后自动做这些加固（无需手动操作）：
 
-- SSH：写 `/etc/ssh/sshd_config.d/00-3xui-hardening.conf`——密钥登录、最多 3 次认证尝试、30 秒登录宽限；默认开密码登录（`SSH_PASSWORD_AUTH=1`，`PasswordAuthentication yes`、`PermitRootLogin yes`，方便手机客户端）；设 `SSH_PASSWORD_AUTH=0` 时才关密码（`PasswordAuthentication no`、`KbdInteractiveAuthentication no`、`PermitRootLogin prohibit-password`），且只有确认 root 已有 `authorized_keys` 公钥时才关，否则跳过并打印醒目警告；写完 `sshd -t` 校验，通过才 reload。
+- SSH：写 `/etc/ssh/sshd_config.d/00-3xui-hardening.conf`——启用公钥认证、最多 3 次认证尝试、30 秒登录宽限；默认 `SSH_PASSWORD_AUTH=preserve`，保留操作系统现有密码/Root 登录策略；只有显式设 `SSH_PASSWORD_AUTH=0` 且检测到 root `authorized_keys` 时才关闭密码认证（`PasswordAuthentication no`、`KbdInteractiveAuthentication no`、`PermitRootLogin prohibit-password`）；没有公钥时拒绝关闭以免远程锁死；写完 `sshd -t` 校验，通过才 reload。显式设 `SSH_PASSWORD_AUTH=1` 可启用密码认证。
 - fail2ban（默认开，`ENABLE_FAIL2BAN=0` 可关）：sshd jail，`banaction=ufw`，10 分钟内 5 次失败封 1 小时；装不上或无 ufw 时跳过，不影响安装。
 - unattended-upgrades（默认开，`ENABLE_UNATTENDED_UPGRADES=0` 可关）：自动安装安全更新。
 - UFW：先放行 SSH（22 及当前 sshd 端口），再设默认拒绝并 `ufw --force enable`；启用后核实 active，否则打印醒目失败提示。
@@ -13,7 +13,7 @@
 - 隧道默认本机监听：`DOKODEMO_FORWARDS` 未指定监听地址时默认 `127.0.0.1`；监听 `0.0.0.0`/`::` 时打印明确警告（无认证公开转发，任何人都能用），但不改变用户有意选公开监听时的行为。
 - 节点凭据：每个节点独立随机生成（VLESS UUID、Trojan 密码、Reality X25519 密钥对、短 ID），无复用、无硬编码默认密码；安装结束时自检脚本会验证凭据无空值、无重复。
 
-安装结束时自动跑一遍只读安全自检（`scripts/security-check.sh`，也可单独跑或 `./scripts/manage.sh security-check`）：输出 PASS/WARN/FAIL 汇总；FAIL 仅用于硬性安全失败（密码登录仍开、UFW 未启用、面板/订阅端口被放行、空令牌、节点凭据空值或重复等），WARN 用于有意但高风险的配置（公开隧道、面板 2FA 未开等）。自检不修改任何东西，不阻断安装/更新。
+安装结束时自动跑一遍只读安全自检（`scripts/security-check.sh`，也可单独跑或 `./scripts/manage.sh security-check`）：输出 PASS/WARN/FAIL 汇总；FAIL 用于硬性安全失败（UFW 未启用、面板/订阅端口被放行、空令牌、节点凭据空值或重复等），WARN 用于有意但高风险的配置（SSH 密码认证仍开、公开隧道、面板 2FA 未开、客户端 DNS 监听非本机等）。自检不修改任何东西，不阻断安装/更新。
 
 仍需用户自己做的事（安装总结第 16 节也有清单）：
 
@@ -26,7 +26,7 @@
 主力是 VLESS + REALITY（默认生成）：
 
 - Reality 握手与真实访问目标站的 TLS 握手无法区分；非 Reality 流量会被转发到目标站，探测者看到的是正常网站。每个节点独立随机生成 UUID、X25519 密钥对和短 ID。
-- 每个节点的 dest/SNI 各不相同：按节点序号从 `REALITY_DEST_SITES` 轮换分配（默认 10 个高流量站点：www.cloudflare.com、www.microsoft.com、www.apple.com、www.amazon.com、www.github.com、www.bing.com、www.adobe.com、www.mozilla.org、www.ubuntu.com、www.oracle.com；第 11 个节点起从头轮换）。dest 恒为 `<站点>:443`，serverNames 恒为 `[<站点>]`，两者必然一致。`REALITY_TARGET`/`REALITY_SERVER_NAMES` 只在列表被清空时作为旧的单站点回落。注意：已创建的节点不会自动换 dest——更新后需 `RECREATE_MANAGED_INBOUNDS=1` 重建节点才生效（重建会换链接，需重新下发订阅）。安装总结第 5 节列出轮换列表和每个新节点的 dest（来源：`runtime/reality-dest-sites.txt`）。
+- 每个节点的 dest/SNI 各不相同：按节点序号从 `REALITY_DEST_SITES` 轮换分配（默认 10 个高流量站点：www.intel.com、www.microsoft.com、www.apple.com、www.amazon.com、www.github.com、www.bing.com、www.adobe.com、www.mozilla.org、www.ubuntu.com、www.oracle.com；第 11 个节点起从头轮换）。默认列表不再使用 Cloudflare；安装时会逐一验证目标站点的可达性与 TLS 握手，失败目标不会用于新节点。dest 恒为 `<站点>:443`，serverNames 恒为 `[<站点>]`，两者必然一致。`REALITY_TARGET`/`REALITY_SERVER_NAMES` 只在列表被清空时作为旧的单站点回落。注意：已创建的节点不会自动换 dest——更新后需 `RECREATE_MANAGED_INBOUNDS=1` 重建节点才生效（重建会换链接，需重新下发订阅）。安装总结第 5 节列出轮换列表和每个新节点的 dest（来源：`runtime/reality-dest-sites.txt`）。
 - 自检（`scripts/security-check.sh`）验证每个 Reality 节点都有 dest、serverNames、shortId 和私钥（缺失为 FAIL）；dest 与 SNI 不一致出 WARN；全部节点 dest 相同出 WARN（提示重建以轮换）。
 
 Trojan（WS + TLS）是备用：默认仍可生成，供不支持 Reality 的客户端使用；WS 握手特征比 Reality 明显，抗检测弱一档。非 Trojan 流量回落到本机伪装站 `:80`（`fallbacks: 127.0.0.1:80`），探测者看到真实网站。
@@ -34,7 +34,7 @@ Trojan（WS + TLS）是备用：默认仍可生成，供不支持 Reality 的客
 默认不生成的协议：
 
 - Shadowsocks-2022：默认关闭（`ENABLE_SHADOWSOCKS=0`）。流量特征最易被识别；需要时显式开启。
-- Hysteria2：默认关闭（`ENABLE_HYSTERIA=0`），可选第二协议——QUIC + TLS 1.3，提供 UDP 传输多样性（TCP 被针对性封锁时仍可连通）与弱网性能；不带 obfs（Xray 侧 obfs 配置未经实测验证，暂不加入）。
+- Hysteria2：`ENABLE_HYSTERIA_BACKUP_NODES=1` 时，在可信 TLS 证书可用且 `HYSTERIA_OBFS_TYPE=salamander` 的条件下，为每个受管 VLESS/Trojan 主节点创建独立的 HY2 客户端凭据，作为 UDP/QUIC 备用订阅链接；这些客户端共用同一个 HY2 入站、UDP 端口和 TLS SNI，并非额外 VPS。默认 Salamander 混淆；无可信证书时安全跳过。设 `ENABLE_HYSTERIA_BACKUP_NODES=0` 可禁用，`ENABLE_HYSTERIA=1` 可显式启用独立 HY2 主节点。
 - VMess、明文（无 TLS/Reality）节点：永不生成；protocol-guard（`REQUIRE_SECURE_TRANSPORT=1`，默认开启）会禁用已出现的此类入站。Shadowsocks-2022 与 WireGuard 是协议层加密（AEAD/Noise），不在"明文"之列。
 
 端口与 443 方案（下一步推荐，尚未实现）：
@@ -48,6 +48,14 @@ Trojan（WS + TLS）是备用：默认仍可生成，供不支持 Reality 的客
 - 直连订阅地址为 `/subscriptions/<SUBSCRIPTION_TOKEN>.b64`，令牌只保存在服务器 `.env` 文件中。
 - 域名节点模式会把每一组完整生成的链接映射回 `SERVER_ALIASES`，不得再次展开已分组列表；十域名、双协议部署应发布 20 个节点，而不是 200 个。
 - 公共刷新接口不接收输入，并受 `PUBLIC_LINK_REFRESH_INTERVAL` 限流（默认 60 秒）；配置编辑和转发管理继续使用 `SUB_CONFIG_ADMIN_TOKEN` 保护。
+
+## Clash 路由、地区组与 DNS
+
+- `scripts/upgrade-clash-rules.py` 在安装、订阅刷新、协调更新和每日维护时管理 `3.5.yaml` 的 CN/GFW 规则及 geodata；先备份，再原子替换；下载失败时保留最后一次有效规则数据，不重启 Xray。
+- 默认 `CN_TRAFFIC_MODE=direct`：`RULE-SET,kit-cn`、`GEOSITE,cn`、`DOMAIN-SUFFIX,cn` 和 `GEOIP,CN` 都走 `DIRECT`，中国大陆目的流量不会经过代理节点。`CN_TRAFFIC_MODE=reject` 是可选严格模式，会拒绝访问中国大陆目的 IP/域名，可能导致国内 App、支付、地图和 CDN 不可用。它只影响客户端访问的目的地，不会阻止中国大陆用户连接 VPS。
+- 默认 `CLASH_ALLOW_LAN=0`、`CLASH_DNS_LISTEN=127.0.0.1:1053`。确实需要局域网共享时，必须同时显式设 `CLASH_ALLOW_LAN=1` 和 `CLASH_DNS_LISTEN=0.0.0.0:1053`。
+- 香港、日本、美国、台湾、新加坡、韩国及奈飞组按当前订阅节点备注自动识别；没有匹配到地区节点时回退到“手动切换”，不留无效节点名或仅 DIRECT 的空组。节点删除后，旧节点名会从组内清理。
+- 手动修改 `.env` 中上述变量后，运行 `python3 scripts/upgrade-clash-rules.py` 重新应用；更新规则数据运行 `python3 scripts/upgrade-clash-rules.py --refresh`；检查运行 `python3 scripts/upgrade-clash-rules.py --check`。
 
 ## 更新与恢复
 

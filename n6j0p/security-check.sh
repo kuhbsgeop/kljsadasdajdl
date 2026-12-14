@@ -93,7 +93,7 @@ check_ssh() {
   val="$(printf '%s' "$eff" | awk '$1 == "passwordauthentication" { print tolower($2); exit }')"
   case "$val" in
     no) pass "ssh: password authentication is off" ;;
-    *) warn "ssh: password authentication is on (SSH_PASSWORD_AUTH=1 default; use a strong password and keep fail2ban running)" ;;
+    *) warn "ssh: password authentication is on; verify an administrator key before disabling it and keep fail2ban running" ;;
   esac
   val="$(printf '%s' "$eff" | awk '$1 == "kbdinteractiveauthentication" { print tolower($2); exit }')"
   case "$val" in
@@ -187,6 +187,45 @@ check_file_permissions() {
     fi
   else
     skip "files: x-ui.db not found yet (panel may not have started)"
+  fi
+}
+
+check_clash_subscription() {
+  local config="$KIT_DIR/site/sub/config/3.5.yaml" allow_lan dns_listen cn_mode
+  if [ ! -f "$config" ]; then
+    skip "clash: 3.5.yaml not found"
+    return
+  fi
+  allow_lan="$(sed -n 's/^allow-lan:[[:space:]]*//p' "$config" | head -n 1 | tr '[:upper:]' '[:lower:]')"
+  dns_listen="$(awk '
+    /^dns:[[:space:]]*$/ { in_dns=1; next }
+    in_dns && /^[^[:space:]#][^:]*:/ { exit }
+    in_dns && /^  listen:[[:space:]]*/ { sub(/^  listen:[[:space:]]*/, ""); print; exit }
+  ' "$config")"
+  case "$allow_lan" in
+    false|no|0) pass "clash: LAN sharing is disabled in 3.5.yaml" ;;
+    true|yes|1) warn "clash: LAN sharing is enabled in 3.5.yaml; other devices on the local network may use this client proxy" ;;
+    *) warn "clash: allow-lan is missing or unclear in 3.5.yaml" ;;
+  esac
+  case "$dns_listen" in
+    127.0.0.1:*|localhost:*) pass "clash: DNS listener is loopback-only (${dns_listen})" ;;
+    "") warn "clash: DNS listener is missing from 3.5.yaml" ;;
+    *) warn "clash: DNS listener binds a non-loopback address (${dns_listen})" ;;
+  esac
+  cn_mode="$(env_value CN_TRAFFIC_MODE)"
+  case "${cn_mode:-direct}" in
+    direct) pass "clash: mainland China destinations use DIRECT by default" ;;
+    reject) warn "clash: strict CN blocking is enabled; mainland China destination IPs/domains will be rejected" ;;
+    *) fail "clash: CN_TRAFFIC_MODE must be direct or reject" ;;
+  esac
+  if [ -f "$KIT_DIR/scripts/upgrade-clash-rules.py" ] && command -v python3 >/dev/null 2>&1; then
+    if (cd "$KIT_DIR" && python3 scripts/upgrade-clash-rules.py --check >/dev/null 2>&1); then
+      pass "clash: managed CN/GFW rules and rule data are valid"
+    else
+      warn "clash: managed CN/GFW rule validation failed or cached rule data is missing; run python3 scripts/upgrade-clash-rules.py --refresh"
+    fi
+  else
+    skip "clash: managed rule updater or python3 is unavailable"
   fi
 }
 
@@ -534,6 +573,7 @@ main() {
   check_ssh
   check_firewall
   check_file_permissions
+  check_clash_subscription
   check_env_tokens
   check_panel_db
   check_fail2ban

@@ -79,6 +79,11 @@ log "Applying unsafe protocol guard."
 log "Refreshing subscription converter and editable 3.5.yaml UI."
 ./scripts/subscription.sh || ok=0
 
+if [ -f scripts/upgrade-clash-rules.py ]; then
+  log "Refreshing managed Clash CN/GFW rule data (no panel/core restart required)."
+  python3 scripts/upgrade-clash-rules.py --refresh || ok=0
+fi
+
 if [ "${ENABLE_AMAZON_GLOBAL:-0}" = "1" ]; then
   log "Refreshing the Amazon residential-IP forced-global subscription."
   ./scripts/amazon-global.sh refresh || ok=0

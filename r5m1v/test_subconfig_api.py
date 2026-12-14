@@ -32,6 +32,44 @@ class SubscriptionSourceTests(unittest.TestCase):
     def test_direct_source_does_not_require_network(self):
         self.assertEqual(api.load_source_links(VLESS), [VLESS])
 
+    def test_rendered_region_groups_follow_node_names_and_have_safe_fallbacks(self):
+        config = """port: 7890
+proxies:
+  - {name: 香港-HK-01, server: example.com, port: 443, type: vmess, uuid: 00000000-0000-0000-0000-000000000000, alterId: 0, cipher: auto, tls: true}
+  - {name: 日本-JP-01, server: example.com, port: 443, type: vmess, uuid: 00000000-0000-0000-0000-000000000000, alterId: 0, cipher: auto, tls: true}
+  - {name: old-hk-node, server: old.example.com, port: 443, type: vmess, uuid: 00000000-0000-0000-0000-000000000000, alterId: 0, cipher: auto, tls: true}
+proxy-groups:
+  - name: 🚀 手动切换
+    type: select
+    proxies:
+      - 香港-HK-01
+      - 日本-JP-01
+      - DIRECT
+  - name: 🇭🇰 香港节点
+    type: url-test
+    proxies:
+      - old-hk-node
+  - name: 🇯🇵 日本节点
+    type: url-test
+    proxies:
+      - DIRECT
+  - name: 🇺🇲 美国节点
+    type: url-test
+    proxies:
+      - DIRECT
+rules:
+  - MATCH,🚀 手动切换
+"""
+        hk = VLESS.replace("#node-a", "#香港-HK-01")
+        jp = TROJAN.replace("#node-b", "#日本-JP-01")
+        rendered = api.render_clash_config(config, [hk, jp])
+        groups = {item["name"]: item["proxies"] for item in api.yaml.safe_load(rendered)["proxy-groups"]}
+        self.assertEqual(groups["🇭🇰 香港节点"], ["香港-HK-01"])
+        self.assertEqual(groups["🇯🇵 日本节点"], ["日本-JP-01"])
+        self.assertEqual(groups["🇺🇲 美国节点"], ["🚀 手动切换"])
+        self.assertNotIn("DIRECT", groups["🇭🇰 香港节点"])
+        self.assertNotIn("old-hk-node", rendered)
+
     @mock.patch.object(
         api.socket,
         "getaddrinfo",
