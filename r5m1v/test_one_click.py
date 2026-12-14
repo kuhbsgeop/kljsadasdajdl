@@ -146,6 +146,8 @@ class OneClickTests(unittest.TestCase):
         self.assertIn('swap_mb=1024', source)
         self.assertIn('none swap sw 0 0', swap)
         self.assertIn('swapon "$swap_path"', swap)
+        self.assertNotIn('swapon --show --noheadings 2>/dev/null | grep -q .', swap)
+        self.assertIn('grep -Fxq "$swap_path"', swap)
         self.assertIn('leaving it untouched', swap)
 
     def test_existing_management_commands_remain(self):

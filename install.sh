@@ -245,12 +245,10 @@ ensure_low_memory_swap() {
   if [ "$mem_kb" -ge 1048576 ] || [ "$swap_kb" -ge 524288 ]; then
     return 0
   fi
-  if swapon --show --noheadings 2>/dev/null | grep -q .; then
-    log "A swap device is already active; skipping automatic swap creation."
-    return 0
-  fi
   if [ -e "$swap_path" ]; then
-    if ! swapon --show --noheadings 2>/dev/null | awk '{print $1}' | grep -Fxq "$swap_path"; then
+    if swapon --show --noheadings 2>/dev/null | awk '{print $1}' | grep -Fxq "$swap_path"; then
+      log "The persistent ${swap_path} swap file is already active."
+    else
       log "WARNING: ${swap_path} already exists but is not active; leaving it untouched."
       return 0
     fi
