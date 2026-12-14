@@ -50,14 +50,17 @@ if [ "${ENABLE_MASK_SITE:-1}" = "1" ]; then
   if [ -x ./scripts/mask-site.sh ]; then
     ./scripts/mask-site.sh
   fi
-  if [ "${HTTPS_SITE_ENABLE:-0}" = "1" ] && [ -x ./scripts/xui-builtin-subscription.sh ]; then
-    ./scripts/xui-builtin-subscription.sh || true
-  fi
+  # Start the selected Caddy container before the built-in subscription
+  # updater validates/reloads its config. Running the updater first on boot
+  # makes docker exec fail because the HTTPS container does not exist yet.
   if [ -n "${TLS_CERT_FILE:-}" ] && [ "${HTTPS_SITE_ENABLE:-0}" = "1" ]; then
     docker compose --profile site stop caddy-site >/dev/null 2>&1 || true
     compose_up_or_start "${CADDY_HTTPS_CONTAINER:-3xui_https_site}" docker compose --profile https-site up -d caddy-https
   else
     docker compose --profile https-site stop caddy-https >/dev/null 2>&1 || true
     compose_up_or_start "${CADDY_CONTAINER:-3xui_site}" docker compose --profile site up -d caddy-site
+  fi
+  if [ "${HTTPS_SITE_ENABLE:-0}" = "1" ] && [ -x ./scripts/xui-builtin-subscription.sh ]; then
+    ./scripts/xui-builtin-subscription.sh || true
   fi
 fi
