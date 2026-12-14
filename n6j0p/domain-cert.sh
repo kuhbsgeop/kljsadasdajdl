@@ -579,11 +579,11 @@ issue_cert() {
 
   while IFS= read -r server; do
     [ -n "$server" ] || continue
-    "$acme" --set-default-ca --server "$server" >/dev/null 2>&1 || true
-    "$acme" --register-account --server "$server" -m "$email" >/dev/null 2>&1 || true
-    log "Issuing certificate for: ${domains} (CA: ${server})"
+    "$acme" --use-wget --set-default-ca --server "$server" >/dev/null 2>&1 || true
+    "$acme" --use-wget --register-account --server "$server" -m "$email" >/dev/null 2>&1 || true
+    log "Issuing certificate for: ${domains} (CA: ${server}; HTTP transport: wget; key: EC-384)"
     issue_ok=1
-    if ! "$acme" --issue --server "$server" --webroot "$ROOT_DIR/site" "${domain_args[@]}" --keylength ec-384 "${issue_args[@]}"; then
+    if ! "$acme" --use-wget --issue --server "$server" --webroot "$ROOT_DIR/site" "${domain_args[@]}" --keylength ec-384 "${issue_args[@]}"; then
       log "Certificate issue/renewal failed on ${server}; trying to install an existing certificate or another CA."
     else
       issue_ok=0

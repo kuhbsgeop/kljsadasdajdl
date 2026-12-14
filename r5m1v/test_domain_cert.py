@@ -132,6 +132,9 @@ class DomainCertCaddyTests(unittest.TestCase):
         source = SCRIPT.read_text(encoding="utf-8")
         issue = source.split("issue_cert() {", 1)[1].split("\\n}", 1)[0]
         self.assertIn("export ACME_USE_WGET=1", issue)
+        self.assertIn('"$acme" --use-wget --issue', issue)
+        self.assertIn('"$acme" --use-wget --register-account', issue)
+        self.assertIn("HTTP transport: wget", issue)
         self.assertIn("provider/cloud firewall must allow inbound IPv6 TCP", issue)
 
     def test_acme_forces_new_order_when_installed_cert_lacks_requested_san(self):
