@@ -48,6 +48,8 @@ class Hysteria2OnlyTests(unittest.TestCase):
         self.assertIn("invalid_auths", branch)
         self.assertIn("metadata_mismatch", branch)
         self.assertIn("disabled_count", branch)
+        self.assertIn("payload_email", branch)
+        self.assertIn("api_message", branch)
         self.assertIn("live read-back", branch)
         self.assertNotIn('api_post_json "/panel/api/inbounds/update/', branch)
 

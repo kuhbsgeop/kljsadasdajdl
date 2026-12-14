@@ -1449,7 +1449,7 @@ sync_hysteria2_backup_clients() {
   local readback actual_count duplicate_auths actual_emails missing_count duplicate_specs invalid_auths
   local missing_specs actual_backup_clients duplicate_emails metadata_specs metadata_count
   local metadata_mismatch disabled_count encoded_email email
-  local client_json client_index=0 client_resp updated=0
+  local client_json client_index=0 client_resp payload_email api_message updated=0
   remark="auto-hysteria2-${HYSTERIA_PORT:-8443}"
   if ! inbound_exists "$remark"; then
     write_hysteria2_optional
@@ -1520,11 +1520,23 @@ sync_hysteria2_backup_clients() {
       jq -n --argjson client "$client_json" --argjson inboundId "$id" \
         '{client: $client, inboundIds: [$inboundId]}' > "$file"
       chmod 600 "$file"
+      payload_email="$(jq -r '.client.email // empty' "$file")"
+      if [ "$payload_email" != "$(jq -r '.email' <<< "$client_json")" ]; then
+        rm -f "$file"
+        echo "HY2 backup client payload validation failed: the email field was not preserved in the API request." >&2
+        return 1
+      fi
       if client_resp="$(api_post_json "/panel/api/clients/add" "$file" 2>/dev/null)"; then
-        printf '%s' "$client_resp" | jq -e '.success == true' >/dev/null || \
-          echo "3x-ui did not confirm HY2 backup client attachment; live read-back will verify it." >&2
+        if ! printf '%s' "$client_resp" | jq -e '.success == true' >/dev/null; then
+          api_message="$(jq -r '.msg // .message // "unknown API error"' <<< "$client_resp" 2>/dev/null || printf 'unparseable API response')"
+          rm -f "$file"
+          echo "3x-ui rejected HY2 backup client ${email}: ${api_message}" >&2
+          return 1
+        fi
       else
-        echo "HY2 backup client API request failed; live read-back will verify whether it was applied." >&2
+        rm -f "$file"
+        echo "HY2 backup client API request failed for ${email}; no success was assumed." >&2
+        return 1
       fi
       rm -f "$file"
       client_index=$((client_index + 1))
