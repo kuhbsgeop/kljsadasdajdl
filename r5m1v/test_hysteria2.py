@@ -9,7 +9,7 @@ class Hysteria2OnlyTests(unittest.TestCase):
     def test_hysteria2_only_path_is_additive(self):
         source = (ROOT / "n6j0p" / "apply-presets.sh").read_text(encoding="utf-8")
         branch = source.split("run_hysteria2_only() {", 1)[1].split(
-            '\n}\n\nif [ "${1:-}" = "--hysteria2-only" ]', 1
+            '\n}\n\ncleanup_https_reality_443()', 1
         )[0]
         self.assertIn("RECREATE_MANAGED_INBOUNDS=0", branch)
         self.assertIn("write_hysteria2_optional", branch)
