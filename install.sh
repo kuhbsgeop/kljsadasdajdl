@@ -15,6 +15,7 @@ INSTALL_ENV_OVERRIDE_KEYS=(
   RECREATE_ON_DOMAIN_UPDATE RECREATE_MANAGED_INBOUNDS
   ENABLE_ACME ACME_EMAIL ACME_SERVER ACME_FALLBACK_SERVER REQUIRE_DOMAIN_ORIGIN PUBLIC_IPV4 PUBLIC_IPV6 STRICT_DOMAIN_CERT USE_DOMAIN_FOR_LINKS HTTPS_SITE_ENABLE HTTPS_HTTP_MODE SITE_HTTPS_PORT AUTO_ENABLE_TROJAN
   ENABLE_TROJAN ENABLE_SHADOWSOCKS ENABLE_HYSTERIA ENABLE_AMAZON_GLOBAL
+  ENABLE_BACKUP_NODES ENABLE_AUTO_MAINTENANCE HYSTERIA_OBFS_TYPE
   AMAZON_GLOBAL_TOKEN AMAZON_GLOBAL_NODE_NAME AMAZON_GLOBAL_GROUP_NAME AMAZON_GLOBAL_TUN_MTU AMAZON_GLOBAL_PUBLIC_ORIGIN
   REALITY_PORT REALITY_DEST_SITES REALITY_TARGET REALITY_SERVER_NAMES REALITY_SPIDER_X REALITY_MIN_CLIENT_VERSION
   TLS_SERVER_NAME TLS_CERT_FILE TLS_KEY_FILE
@@ -159,6 +160,7 @@ domain_reality_ports() {
   local want="${VLESS_NODE_COUNT:-10}"
   [[ "$want" =~ ^[0-9]+$ ]] || want=10
   [ "$want" -gt "$count" ] && count="$want"
+  if truthy "${ENABLE_BACKUP_NODES:-1}"; then count=$((count + 1)); fi
   base="${DOMAIN_PORT_START:-${REALITY_PORT:-443}}"
   step="${DOMAIN_PORT_STEP:-1}"
   [[ "$base" =~ ^[0-9]+$ ]] || base="${REALITY_PORT:-443}"
@@ -177,6 +179,7 @@ domain_trojan_ports() {
   fi
   count="$(domain_node_values_for_ports | awk 'NF { count++ } END { print count + 0 }')"
   [ "$count" -gt 0 ] || count=1
+  if truthy "${ENABLE_BACKUP_NODES:-1}"; then count=$((count + 1)); fi
   base="${TROJAN_PORT:-9443}"
   step="${DOMAIN_PORT_STEP:-1}"
   [[ "$base" =~ ^[0-9]+$ ]] || base="${TROJAN_PORT:-9443}"
@@ -546,6 +549,7 @@ download_project() {
     "scripts/network-check.sh"
     "scripts/reconcile.sh"
     "scripts/safe-update.sh"
+    "scripts/auto-maintenance.sh"
     "scripts/subconfig-api.py"
     "scripts/sync_rules_names.py"
     "subconfig-api/Dockerfile"
@@ -1101,6 +1105,9 @@ apply_existing_env_overrides() {
   ensure_env_var SHADOWSOCKS_PORT "8388"
   ensure_env_var TROJAN_PORT "9443"
   ensure_env_var HYSTERIA_PORT "8443"
+  ensure_env_var ENABLE_BACKUP_NODES "1"
+  ensure_env_var ENABLE_AUTO_MAINTENANCE "1"
+  ensure_env_var HYSTERIA_OBFS_TYPE "salamander"
   ensure_env_var ENABLE_ADSPOWER_PROXY "0"
   ensure_env_var ADSPOWER_PROXY_PORT "31081"
   ensure_env_var ADSPOWER_PROXY_REMARK "auto-adspower-mixed-$(env_value ADSPOWER_PROXY_PORT)"
@@ -1218,6 +1225,9 @@ AMAZON_GLOBAL_PUBLIC_ORIGIN=${AMAZON_GLOBAL_PUBLIC_ORIGIN:-}
 ALL_NODES_SUB_ID=${all_nodes_sub_id}
 DEFAULT_SUB_ID=${default_sub_id}
 ENABLE_HYSTERIA=${ENABLE_HYSTERIA:-0}
+ENABLE_BACKUP_NODES=${ENABLE_BACKUP_NODES:-1}
+ENABLE_AUTO_MAINTENANCE=${ENABLE_AUTO_MAINTENANCE:-1}
+HYSTERIA_OBFS_TYPE=${HYSTERIA_OBFS_TYPE:-salamander}
 ENABLE_TROJAN=${ENABLE_TROJAN:-0}
 ENABLE_SHADOWSOCKS=${ENABLE_SHADOWSOCKS:-0}
 ALLOW_SELF_SIGNED_TLS=${ALLOW_SELF_SIGNED_TLS:-0}
@@ -1743,6 +1753,9 @@ main() {
   write_install_summary
   print_install_summary
   run_security_check
+  if [ "${ENABLE_AUTO_MAINTENANCE:-1}" = "1" ]; then
+    (cd "$INSTALL_DIR" && ./scripts/auto-maintenance.sh --install) || log "WARNING: automatic maintenance timer could not be enabled."
+  fi
   if [ "${MENU_AFTER_INSTALL:-1}" = "1" ] && tty_available; then
     log "Opening terminal menu. You can run it later with: 3xui-kit"
     "${INSTALL_DIR}/scripts/menu.sh"

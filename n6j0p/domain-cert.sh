@@ -847,6 +847,10 @@ domain_reality_ports() {
   fi
   count="$(domain_node_values_for_ports | awk 'NF { count++ } END { print count + 0 }')"
   [ "$count" -gt 0 ] || count=1
+  local want="${VLESS_NODE_COUNT:-10}"
+  [[ "$want" =~ ^[0-9]+$ ]] || want=10
+  [ "$want" -gt "$count" ] && count="$want"
+  if truthy "${ENABLE_BACKUP_NODES:-1}"; then count=$((count + 1)); fi
   base="${DOMAIN_PORT_START:-${REALITY_PORT:-443}}"
   step="${DOMAIN_PORT_STEP:-1}"
   [[ "$base" =~ ^[0-9]+$ ]] || base="${REALITY_PORT:-443}"
@@ -865,6 +869,7 @@ domain_trojan_ports() {
   fi
   count="$(domain_node_values_for_ports | awk 'NF { count++ } END { print count + 0 }')"
   [ "$count" -gt 0 ] || count=1
+  if truthy "${ENABLE_BACKUP_NODES:-1}"; then count=$((count + 1)); fi
   base="${TROJAN_PORT:-9443}"
   step="${DOMAIN_PORT_STEP:-1}"
   [[ "$base" =~ ^[0-9]+$ ]] || base="${TROJAN_PORT:-9443}"

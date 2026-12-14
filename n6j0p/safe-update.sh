@@ -84,6 +84,7 @@ sync_kit_files() {
     "scripts/network-check.sh"
     "scripts/reconcile.sh"
     "scripts/safe-update.sh"
+    "scripts/auto-maintenance.sh"
     "scripts/subconfig-api.py"
     "subconfig-api/Dockerfile"
     "subconfig-api/requirements.txt"
@@ -154,6 +155,7 @@ INIT_EOF
   echo
   echo "Running security self-check (report only; warnings do not block the update)..."
   ./scripts/security-check.sh || true
+  ./scripts/auto-maintenance.sh --install || true
   echo "===== safe update completed $(date -u +%FT%TZ) ====="
 } >> runtime/safe-update.log 2>&1
 EOF

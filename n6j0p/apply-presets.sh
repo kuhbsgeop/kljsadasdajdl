@@ -8,7 +8,7 @@ cd "$ROOT_DIR"
 
 OVERRIDE_KEYS=(
   XUI_CONTAINER PANEL_PORT WEB_BASE_PATH SERVER_ADDR DOMAIN_NAMES SERVER_ALIASES DOMAIN_NODE_MODE
-  DOMAIN_PORT_MODE DOMAIN_PORT_START DOMAIN_PORT_STEP VLESS_NODE_COUNT
+  DOMAIN_PORT_MODE DOMAIN_PORT_START DOMAIN_PORT_STEP VLESS_NODE_COUNT ENABLE_BACKUP_NODES
   REALITY_PORT REALITY_DEST_SITES REALITY_TARGET REALITY_SERVER_NAMES REALITY_SPIDER_X REALITY_MIN_CLIENT_VERSION
   ENABLE_HYSTERIA ENABLE_TROJAN ENABLE_SHADOWSOCKS ALLOW_SELF_SIGNED_TLS
   HYSTERIA_PORT HYSTERIA_OBFS_TYPE HYSTERIA_OBFS_PASSWORD TROJAN_PORT SHADOWSOCKS_PORT TLS_CERT_FILE TLS_KEY_FILE TLS_SERVER_NAME
@@ -434,7 +434,13 @@ build_vless_domain_client_specs() {
     domains+=("${SERVER_ADDR:-YOUR_SERVER_IP}")
   done
 
+  local primary_count="${#domains[@]}" backup=false
+  if [ "$(truthy "${ENABLE_BACKUP_NODES:-1}")" = "true" ]; then
+    domains+=("${domains[0]}")
+  fi
   for domain in "${domains[@]}"; do
+    backup=false
+    [ "$idx" -lt "$primary_count" ] || backup=true
     port="$(domain_port_for_index "$idx")"
     safe="$(safe_node_label "$domain")"
     [ -n "$safe" ] || safe="domain"
@@ -452,8 +458,9 @@ build_vless_domain_client_specs() {
       --arg email "$email" \
       --arg uuid "$uuid" \
       --argjson port "$port" \
+      --argjson backup "$backup" \
       --arg subId "$sub_id" \
-      '{domain:$domain,email:$email,uuid:$uuid,port:$port,subId:$subId}' >> "$tmp"
+      '{domain:$domain,email:$email,uuid:$uuid,port:$port,subId:$subId,backup:$backup}' >> "$tmp"
     idx=$((idx + 1))
   done
 
@@ -479,12 +486,17 @@ build_trojan_domain_client_specs() {
   idx=0
   : > "$tmp"
 
-  domain_node_values | while IFS= read -r domain; do
+  local primary_count backup
+  primary_count="$(domain_node_count)"
+  while IFS= read -r domain; do
     [ -n "$domain" ] || continue
+    backup=false
+    [ "$idx" -lt "$primary_count" ] || backup=true
     port="$(domain_trojan_port_for_index "$idx")"
     idx=$((idx + 1))
     safe="$(safe_node_label "$domain")"
     [ -n "$safe" ] || safe="domain"
+    if [ "$backup" = true ]; then safe="${safe}-${port}"; fi
     email="me-trojan-${safe}-${PRESET_CLIENT_SUFFIX}"
     password="$(rand_b64 24)"
     jq -n \
@@ -492,9 +504,10 @@ build_trojan_domain_client_specs() {
       --arg email "$email" \
       --arg password "$password" \
       --argjson port "$port" \
+      --argjson backup "$backup" \
       --arg subId "$sub_id" \
-      '{domain:$domain,email:$email,password:$password,port:$port,subId:$subId}' >> "$tmp"
-  done
+      '{domain:$domain,email:$email,password:$password,port:$port,subId:$subId,backup:$backup}' >> "$tmp"
+  done < <(domain_node_values; if [ "$primary_count" -gt 0 ] && [ "$(truthy "${ENABLE_BACKUP_NODES:-1}")" = "true" ]; then domain_node_values | sed -n '1p'; fi)
 
   if [ ! -s "$tmp" ]; then
     email="me-trojan-${PRESET_CLIENT_SUFFIX}"
@@ -761,6 +774,11 @@ write_vless_reality_per_domain() {
     safe="$(safe_node_label "$domain")"
     [ -n "$safe" ] || safe="domain"
     remark="auto-vless-reality-${port}"
+    if [ "${BACKUPS_ONLY:-0}" = "1" ]; then
+      if [ "$(jq -r '.backup // false' <<< "$spec")" != "true" ] || inbound_exists "$remark"; then
+        node_idx=$((node_idx + 1)); continue
+      fi
+    fi
     file="runtime/vless-reality-${port}-${safe}.json"
     client_json="$(printf '%s' "$spec" | jq -s '.')"
 
@@ -865,6 +883,7 @@ write_vless_reality_per_domain() {
       } >> runtime/client-links.txt
       printf '%s %s %s\n' "$remark" "$port" "$dest_site" >> runtime/reality-dest-sites.txt
     else
+      if [ "${BACKUPS_ONLY:-0}" = "1" ]; then return 1; fi
       update_vless_domain_clients "$remark" "$client_json" "$domain" || true
     fi
     node_idx=$((node_idx + 1))
@@ -1146,6 +1165,9 @@ write_trojan_per_domain() {
     safe="$(safe_node_label "$domain")"
     [ -n "$safe" ] || safe="domain"
     remark="auto-trojan-ws-tls-${port}"
+    if [ "${BACKUPS_ONLY:-0}" = "1" ]; then
+      if [ "$(jq -r '.backup // false' <<< "$spec")" != "true" ] || inbound_exists "$remark"; then continue; fi
+    fi
     file="runtime/trojan-ws-tls-${port}-${safe}.json"
     client_json="$(printf '%s' "$spec" | jq -s '.')"
 
@@ -1229,6 +1251,7 @@ write_trojan_per_domain() {
         echo
       } >> runtime/client-links.txt
     else
+      if [ "${BACKUPS_ONLY:-0}" = "1" ]; then return 1; fi
       update_trojan_domain_clients "$remark" "$client_json" "$domain" || true
     fi
   done < <(printf '%s' "$clients_json" | jq -c '.[]')
@@ -1979,6 +2002,36 @@ if [ "${1:-}" = "--hysteria2-only" ]; then
   exit $?
 fi
 
+sync_managed_firewall() {
+  local response specs
+  local -a ports=()
+  response="$(api_get "/panel/api/inbounds/list")"
+  jq -e '.success == true and (.obj | type == "array")' <<< "$response" >/dev/null
+  specs="$(jq -r '.obj[] | select(.enable == true) | select((.listen // "") as $l | $l == "" or $l == "0.0.0.0" or $l == "::") | select((.port | type) == "number" and .port >= 1 and .port <= 65535) | if .protocol == "vless" and (.remark | test("^auto-vless-reality-[0-9]+$")) then "\(.port)/tcp" elif .protocol == "trojan" and (.remark | test("^auto-trojan-ws-tls-[0-9]+$")) then "\(.port)/tcp" elif .protocol == "hysteria" and (.remark | test("^auto-hysteria2-[0-9]+$")) then "\(.port)/udp" elif .protocol == "shadowsocks" and (.remark | test("^auto-shadowsocks-2022-[0-9]+$")) then "\(.port)/both" else empty end' <<< "$response" | sort -u)"
+  while IFS= read -r spec; do [ -z "$spec" ] || ports+=("$spec"); done <<< "$specs"
+  if [ "${#ports[@]}" -gt 0 ]; then "$ROOT_DIR/scripts/open-ports.sh" "${ports[@]}"; fi
+}
+
+if [ "${1:-}" = "--firewall-only" ]; then
+  wait_api
+  sync_managed_firewall
+  exit $?
+fi
+
+if [ "${1:-}" = "--backups-only" ]; then
+  RECREATE_MANAGED_INBOUNDS=0
+  ENABLE_BACKUP_NODES=1
+  BACKUPS_ONLY=1
+  wait_api
+  domain_port_mode_active || { echo "Backup provisioning requires domain port mode." >&2; exit 1; }
+  write_vless_reality_per_domain
+  if [ "${ENABLE_TROJAN:-0}" = "1" ]; then write_trojan_per_domain; fi
+  sync_managed_firewall
+  write_panel_links
+  api_post_form "/panel/api/server/restartXrayService" | jq -e '.success == true' >/dev/null
+  exit 0
+fi
+
 : > runtime/client-links.txt
 : > runtime/reality-dest-sites.txt
 wait_api
@@ -2003,6 +2056,7 @@ if [ ! -s runtime/client-links.txt ] && [ -s runtime/panel-all-links.txt ]; then
 fi
 
 api_post_form "/panel/api/server/restartXrayService" | jq . || true
+sync_managed_firewall
 chmod 600 runtime/client-links.txt runtime/reality-dest-sites.txt
 echo "Client links saved to runtime/client-links.txt"
 echo "Per-node REALITY dest sites saved to runtime/reality-dest-sites.txt"

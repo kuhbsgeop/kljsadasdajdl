@@ -37,6 +37,8 @@ configure_defaults() {
   export MENU_AFTER_INSTALL="${MENU_AFTER_INSTALL:-1}"
   export ENABLE_SYSTEMD_AUTOSTART="${ENABLE_SYSTEMD_AUTOSTART:-1}"
   export ENABLE_PRESETS="${ENABLE_PRESETS:-1}"
+  export ENABLE_BACKUP_NODES="${ENABLE_BACKUP_NODES:-1}"
+  export ENABLE_AUTO_MAINTENANCE="${ENABLE_AUTO_MAINTENANCE:-1}"
   export ENABLE_SHADOWSOCKS="${ENABLE_SHADOWSOCKS:-0}"
   export ENABLE_ADSPOWER_PROXY="${ENABLE_ADSPOWER_PROXY:-0}"
   export ENABLE_SUBCONVERTER="${ENABLE_SUBCONVERTER:-1}"
@@ -66,6 +68,8 @@ configure_defaults() {
     export HTTPS_HTTP_MODE="${HTTPS_HTTP_MODE:-redirect}"
     export AUTO_ENABLE_TROJAN="${AUTO_ENABLE_TROJAN:-0}"
     export ENABLE_TROJAN="${ENABLE_TROJAN:-1}"
+    export ENABLE_HYSTERIA="${ENABLE_HYSTERIA:-1}"
+    export HYSTERIA_OBFS_TYPE="${HYSTERIA_OBFS_TYPE:-salamander}"
     export REQUIRE_SECURE_TRANSPORT="${REQUIRE_SECURE_TRANSPORT:-1}"
     export RECREATE_MANAGED_INBOUNDS="${RECREATE_MANAGED_INBOUNDS:-0}"
   fi
@@ -277,6 +281,7 @@ run_hysteria2() {
     done
 
     set_env_file_var "${target}/.env" ENABLE_HYSTERIA "1"
+    set_env_file_var "${target}/.env" HYSTERIA_OBFS_TYPE "${HYSTERIA_OBFS_TYPE:-salamander}"
     port="$(read_env_file_var HYSTERIA_PORT "${target}/.env")"
     port="${port:-8443}"
     [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] \
