@@ -52,7 +52,7 @@ exec 9>runtime/auto-maintenance.lock
 flock -n 9 || { log "Maintenance already running"; exit 0; }
 
 if [ "${1:-}" != "--check" ] && [ -f scripts/upgrade-clash-rules.py ]; then
-  log "Refreshing managed Clash CN/GFW rule data (subscription config only; no panel/core restart)."
+  log "Refreshing managed Clash app/geosite, CN/GFW rule data (subscription config only; no panel/core restart)."
   if ! timeout 300 python3 scripts/upgrade-clash-rules.py --refresh; then
     log "Clash rule refresh did not complete; last-known-good data/config remain in place where available."
   fi

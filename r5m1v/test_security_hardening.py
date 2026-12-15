@@ -208,7 +208,34 @@ class SecurityHardeningTests(unittest.TestCase):
         subscription = (ROOT / "n6j0p" / "subscription.sh").read_text()
         self.assertIn("sync_subscription_rules() {", subscription)
         self.assertIn("python3 scripts/sync_rules_names.py .", subscription)
-        self.assertIn("python3 scripts/upgrade-clash-rules.py", subscription)
+        self.assertIn("python3 scripts/upgrade-clash-rules.py --refresh", subscription)
+
+    def test_clash_35_rules_stay_synchronized_across_installer_and_subscription_fetch(self):
+        subscription = (ROOT / "n6j0p" / "subscription.sh").read_text(encoding="utf-8")
+        api = (ROOT / "n6j0p" / "subconfig-api.py").read_text(encoding="utf-8")
+        template = (ROOT / "k4q8c" / "sub" / "config" / "3.5.yaml").read_text(encoding="utf-8")
+        volumes = COMPOSE["services"]["subconfig-api"]["volumes"]
+        environment = COMPOSE["services"]["subconfig-api"]["environment"]
+
+        self.assertIn("touch runtime/clash-rules.lock", INSTALL)
+        self.assertIn("chmod 755 site/sub/rules", INSTALL)
+        self.assertIn("chmod 755 site/sub/rules", subscription)
+        self.assertIn("python3 scripts/upgrade-clash-rules.py --refresh", subscription)
+        self.assertIn("sync_subscription_rules 1", subscription)
+        main_block = subscription.split("main() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("sync_subscription_rules\n", main_block)
+        self.assertNotIn("sync_subscription_rules 1", main_block)
+        self.assertIn("def refresh_managed_clash_rules", api)
+        self.assertIn("refresh_managed_clash_rules()", api)
+        self.assertIn("if not config_source:", api)
+        self.assertIn("./scripts/upgrade-clash-rules.py:/app/upgrade-clash-rules.py:ro", volumes)
+        self.assertIn("./site/sub/rules:/rules", volumes)
+        self.assertIn("./data/backups/clash-rules:/backups", volumes)
+        self.assertIn("./runtime/clash-rules.lock:/runtime/clash-rules.lock", volumes)
+        self.assertEqual(environment["CLASH_RULES_REFRESH_INTERVAL"], "${CLASH_RULES_REFRESH_INTERVAL:-3600}")
+        self.assertIn("# BEGIN 3xui-selfhost-kit managed geosite app rules", template)
+        self.assertIn("GEOSITE,openai,💬 OpenAi", template)
+        self.assertIn("GEOSITE,geolocation-!cn,🌍 国外媒体", template)
 
     def test_install_summary_documents_vps_endpoint_bypass_diagnostics(self):
         self.assertIn("17) Client endpoint routing and diagnostics", INSTALL)
@@ -216,6 +243,7 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertIn("ping -b en0 -c 4", INSTALL)
         self.assertIn("nc -b en0 -vz", INSTALL)
         self.assertIn("TUN interface", INSTALL)
+        self.assertIn("18) Clash 3.5 rules synchronization", INSTALL)
 
     def test_security_check_audits_clash_dns_and_cn_policy(self):
         self.assertIn("check_clash_subscription()", SECURITY_CHECK_TEXT)
