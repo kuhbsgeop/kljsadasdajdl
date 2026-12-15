@@ -430,9 +430,11 @@ class NodeSecurityTests(unittest.TestCase):
         ):
             with self.subTest(label=label):
                 self.assertNotIn(f'echo "{label}:', status)
-        for label in ("面板访问地址", "登录端口", "客户端链接", "订阅转换", "3X-UI内置订阅客户端链接"):
+        for label in ("面板访问地址", "登录端口", "客户端链接", "订阅转换"):
             with self.subTest(kept=label):
                 self.assertIn(f'echo "{label}:', status)
+        self.assertNotIn("3X-UI内置订阅客户端链接", status)
+        self.assertNotIn("runtime/xui-builtin-sub-links.txt", status)
         fallback = MANAGE.split('  status)\n', 1)[1].split('    ;;', 1)[0]
         self.assertNotIn('echo "  Bind:', fallback)
         self.assertNotIn('echo "  Path:', fallback)

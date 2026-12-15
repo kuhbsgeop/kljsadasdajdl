@@ -389,12 +389,6 @@ show_status() {
     echo "亚马逊住宅IP全局订阅: ${yellow}未生成，运行菜单 23 创建。${plain}"
   fi
   echo "说明: ${yellow}内置订阅必须追加 subId；DOMAIN_NODE_MODE=1 时默认域名节点共享 ALL_NODES_SUB_ID，all-nodes 链接按 DOMAIN_NAMES 生成节点。直接打开前缀会跳转到 /sub/。${plain}"
-  if [ -s runtime/xui-builtin-sub-links.txt ]; then
-    echo "3X-UI内置订阅客户端链接:"
-    sed 's/^/  /' runtime/xui-builtin-sub-links.txt | head -30
-  else
-    echo "3X-UI内置订阅客户端链接: ${yellow}${ROOT_DIR}/runtime/xui-builtin-sub-links.txt 尚未生成，运行菜单 15 修复。${plain}"
-  fi
 }
 
 show_menu() {
