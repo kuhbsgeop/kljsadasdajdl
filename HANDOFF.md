@@ -29,17 +29,18 @@
 - 每个节点的 dest/SNI 各不相同：按节点序号从 `REALITY_DEST_SITES` 轮换分配（默认 10 个高流量站点：www.intel.com、www.microsoft.com、www.apple.com、www.amazon.com、www.github.com、www.bing.com、www.adobe.com、www.mozilla.org、www.ubuntu.com、www.oracle.com；第 11 个节点起从头轮换）。默认列表不再使用 Cloudflare；安装时会逐一验证目标站点的可达性与 TLS 握手，失败目标不会用于新节点。dest 恒为 `<站点>:443`，serverNames 恒为 `[<站点>]`，两者必然一致。`REALITY_TARGET`/`REALITY_SERVER_NAMES` 只在列表被清空时作为旧的单站点回落。注意：已创建的节点不会自动换 dest——更新后需 `RECREATE_MANAGED_INBOUNDS=1` 重建节点才生效（重建会换链接，需重新下发订阅）。安装总结第 5 节列出轮换列表和每个新节点的 dest（来源：`runtime/reality-dest-sites.txt`）。
 - 自检（`scripts/security-check.sh`）验证每个 Reality 节点都有 dest、serverNames、shortId 和私钥（缺失为 FAIL）；dest 与 SNI 不一致出 WARN；全部节点 dest 相同出 WARN（提示重建以轮换）。
 
-Trojan（WS + TLS）是备用：默认仍可生成，供不支持 Reality 的客户端使用；WS 握手特征比 Reality 明显，抗检测弱一档。非 Trojan 流量回落到本机伪装站 `:80`（`fallbacks: 127.0.0.1:80`），探测者看到真实网站。
+Trojan WS TLS 入站已从安装器、一键命令和协议菜单中移除；`ENABLE_TROJAN` 与 `AUTO_ENABLE_TROJAN` 强制为 `0`，protocol-guard 的安全协议白名单也不再包含 Trojan。此限制针对本机 Trojan WS TLS 入站，不影响用户明确配置的上游链式代理类型。
 
 默认不生成的协议：
 
 - Shadowsocks-2022：默认关闭（`ENABLE_SHADOWSOCKS=0`）。流量特征最易被识别；需要时显式开启。
-- Hysteria2：`ENABLE_HYSTERIA_BACKUP_NODES=1` 时，在可信 TLS 证书可用且 `HYSTERIA_OBFS_TYPE=salamander` 的条件下，为每个受管 VLESS/Trojan 主节点创建独立的 HY2 客户端凭据，作为 UDP/QUIC 备用订阅链接；这些客户端共用同一个 HY2 入站、UDP 端口和 TLS SNI，并非额外 VPS。默认 Salamander 混淆；无可信证书时安全跳过。设 `ENABLE_HYSTERIA_BACKUP_NODES=0` 可禁用，`ENABLE_HYSTERIA=1` 可显式启用独立 HY2 主节点。
+- Hysteria2：`ENABLE_HYSTERIA_BACKUP_NODES=1` 时，在可信 TLS 证书可用且 `HYSTERIA_OBFS_TYPE=salamander` 的条件下，为每个受管 VLESS 主节点创建独立的 HY2 客户端凭据，作为 UDP/QUIC 备用订阅链接；这些客户端共用同一个 HY2 入站、UDP 端口和 TLS SNI，并非额外 VPS。默认 Salamander 混淆；无可信证书时安全跳过。设 `ENABLE_HYSTERIA_BACKUP_NODES=0` 可禁用，`ENABLE_HYSTERIA=1` 可显式启用独立 HY2 主节点。
 - VMess、明文（无 TLS/Reality）节点：永不生成；protocol-guard（`REQUIRE_SECURE_TRANSPORT=1`，默认开启）会禁用已出现的此类入站。Shadowsocks-2022 与 WireGuard 是协议层加密（AEAD/Noise），不在"明文"之列。
 
 端口与 443 方案（下一步推荐，尚未实现）：
 
 - 目前 Reality 在 8443 起的非标准端口（因为 Caddy 占了 443 服务面板/订阅/伪装站），自检会对此出一条 INFO 提示（不是 WARN/FAIL）。端口本身不是指纹——封锁靠协议特征识别，不是端口号；Reality 在 8443 上同样隐蔽，443 只是锦上添花（混入正常 HTTPS 流量）。
+- `DOMAIN_PORT_REMAP` 默认是 `445:8454`：生成端口序列时只将命中的 445 映射到 8454，不改变其他端口的编号；安装、防火墙和域名证书端口计算共用该映射。已有服务器上的 445 入站需单独迁移并刷新订阅，不能仅靠更新脚本自动改写现有入站。
 - 把 Reality 移到 443 需要先解决面板/订阅的去向（它们现在走 Caddy :443 的域名 HTTPS），涉及安装流程与 Caddy 配置的大改，未在本轮实现；等实测安装验证通过后再排期。
 
 ## 订阅运行方式
@@ -98,6 +99,13 @@ HY2 逐节点备用客户端必须通过 3X-UI 专用 clients/add API 创建并�
 - `https://rustdesk.com/web/` 的 `ID Server` 只填写域名且不带端口，`API Server` 留空，并填写同一份服务器配置公钥。
 - HTTPS 站点必须提供 `wss://域名/ws/id` 与 `wss://域名/ws/relay`；Caddy 分别反向代理到本机 `21118` 和 `21119`。
 - 修改域名或重建 Caddy 配置后，运行 `./scripts/domain-cert.sh --auto`，再用 WebSocket Upgrade 请求确认两个路径均返回 `101 Switching Protocols`。
+
+## 主机稳定性与减少不必要的服务重启
+
+- 普通预设同步仅在 API 确认成功写入核心配置时才请求一次显式 Xray 重启；无写入时跳过。已经一致的路由模板及内置订阅设置跳过写入。例外：证书真实续期、核心镜像更新和实际入站变更仍可能短暂中断连接。
+- 安全更新的 reconcile 不重复调用域名阶段的预设和订阅同步，保留单次独立同步及结果检查。
+- 主机健康 timer 每分钟记录系统启动标识、运行时长、Xray PID、可用内存、网卡错误及 TCP/UDP 累计计数。使用 `journalctl -u 3xui-host-health.service` 查询历史。采样不重启 Xray、不清空连接跟踪表、不记录客户端地址或流量内容；累计计数需比较相邻样本，不能直接归因于某次故障。
+- 这些服务端记录无法单独证明外部网络中断，仍需独立客户端或运营商探测；不因单次异常自动重启主机。
 
 ## 2026-08-25 RustDesk 中断诊断与修复
 

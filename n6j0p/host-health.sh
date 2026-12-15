@@ -62,7 +62,7 @@ EOF
 Description=Periodic host resource checks
 [Timer]
 OnBootSec=2min
-OnUnitActiveSec=5min
+OnUnitActiveSec=1min
 [Install]
 WantedBy=timers.target
 EOF
@@ -81,6 +81,29 @@ awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2} END {if(t>0 && a*100/t<10) prin
 for flag in -P -Pi; do
   df "$flag" / | awk 'NR==2 {p=$5; sub(/%$/,"",p); if(p>=85) print "[host-health] WARNING: root filesystem block/inode utilization " p "%"}'
 done
+# Lightweight timestamped diagnostics, without packet payloads or client IPs.
+# Record actual core PID so a core restart can be distinguished from a host reboot.
+core_pids="$(ps -eo pid=,comm= | awk '$2 ~ /^xray(-|$)/ {printf "%s%s",sep,$1; sep=","}')"
+boot_id="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || printf unknown)"
+uptime_s="$(awk '{print int($1)}' /proc/uptime)"
+available_kib="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+log "snapshot boot=$boot_id uptime_s=$uptime_s core_pids=${core_pids:-none} available_kib=$available_kib"
+if command -v ip >/dev/null; then
+  iface="$(ip -4 route show default | awk 'NR==1 {for(i=1;i<NF;i++) if($i=="dev") {print $(i+1); exit}}')"
+  if [[ "$iface" =~ ^[a-zA-Z0-9_.:-]+$ ]] && [ -d "/sys/class/net/$iface/statistics" ]; then
+    stats=""
+    for key in rx_errors tx_errors rx_dropped tx_dropped; do
+      stats+=" $key=$(cat "/sys/class/net/$iface/statistics/$key" 2>/dev/null || printf unknown)"
+    done
+    log "network iface=$iface carrier=$(cat "/sys/class/net/$iface/carrier" 2>/dev/null || printf unknown)$stats"
+  else
+    log "WARNING: no default IPv4 network interface found"
+  fi
+fi
+if command -v nstat >/dev/null; then
+  counters="$(nstat -az 2>/dev/null | awk '$1 ~ /^(TcpRetransSegs|TcpExtListenDrops|TcpExtListenOverflows|UdpRcvbufErrors|UdpSndbufErrors|IpInDiscards|IpOutDiscards)$/ {printf "%s%s=%s",sep,$1,$2;sep=" "}' || true)"
+  log "network_counters ${counters:-unavailable}"
+fi
 if command -v journalctl >/dev/null; then
   # Report counts only; never emit source addresses, credentials or traffic logs.
   drops="$(journalctl -k --since '6 minutes ago' --no-pager --grep 'nf_conntrack.*table full' -o cat 2>/dev/null | grep -c 'table full' || true)"

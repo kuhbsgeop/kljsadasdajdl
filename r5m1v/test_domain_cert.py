@@ -70,6 +70,7 @@ class DomainCertCaddyTests(unittest.TestCase):
                     [
                         "APPLY_AFTER_DOMAIN=1",
                         "AUTO_ENABLE_TROJAN=1",
+                        "ENABLE_TROJAN=1",
                         "RECREATE_ON_DOMAIN_UPDATE=1",
                         "RECREATE_MANAGED_INBOUNDS=1",
                         "STRICT_DOMAIN_CERT=0",
@@ -97,7 +98,7 @@ class DomainCertCaddyTests(unittest.TestCase):
                 [
                     "bash",
                     "-c",
-                    'source "$SCRIPT"; printf "%s|%s|%s|%s|%s|%s|%s" "$APPLY_AFTER_DOMAIN" "$AUTO_ENABLE_TROJAN" "$RECREATE_ON_DOMAIN_UPDATE" "$RECREATE_MANAGED_INBOUNDS" "$STRICT_DOMAIN_CERT" "$REQUIRE_DOMAIN_ORIGIN" "$SKIP_FIREWALL_UPDATE"',
+                    'source "$SCRIPT"; printf "%s|%s|%s|%s|%s|%s|%s|%s" "$APPLY_AFTER_DOMAIN" "$AUTO_ENABLE_TROJAN" "$RECREATE_ON_DOMAIN_UPDATE" "$RECREATE_MANAGED_INBOUNDS" "$STRICT_DOMAIN_CERT" "$REQUIRE_DOMAIN_ORIGIN" "$SKIP_FIREWALL_UPDATE" "$ENABLE_TROJAN"',
                 ],
                 cwd=root,
                 text=True,
@@ -106,7 +107,7 @@ class DomainCertCaddyTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout, "0|0|0|0|1|1|1")
+            self.assertEqual(result.stdout, "0|0|0|0|1|1|1|0")
 
     def test_https_domain_setup_cleans_legacy_reality_443_without_rebuilding_all_nodes(self):
         source = SCRIPT.read_text(encoding="utf-8")

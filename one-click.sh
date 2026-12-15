@@ -33,6 +33,8 @@ validate_domains() {
 }
 
 configure_defaults() {
+  export AUTO_ENABLE_TROJAN=0
+  export ENABLE_TROJAN=0
   export CONFIG_WIZARD="${CONFIG_WIZARD:-0}"
   export MENU_AFTER_INSTALL="${MENU_AFTER_INSTALL:-1}"
   export ENABLE_SYSTEMD_AUTOSTART="${ENABLE_SYSTEMD_AUTOSTART:-1}"
@@ -54,6 +56,7 @@ configure_defaults() {
   export DOMAIN_NODE_MODE="${DOMAIN_NODE_MODE:-1}"
   export DOMAIN_PORT_MODE="${DOMAIN_PORT_MODE:-1}"
   export DOMAIN_PORT_STEP="${DOMAIN_PORT_STEP:-1}"
+  export DOMAIN_PORT_REMAP="${DOMAIN_PORT_REMAP:-445:8454}"
   export RECREATE_ON_DOMAIN_UPDATE="${RECREATE_ON_DOMAIN_UPDATE:-0}"
   export XUI_IMAGE="${XUI_IMAGE:-ghcr.io/mhsanaei/3x-ui:latest}"
 
@@ -67,8 +70,8 @@ configure_defaults() {
     export USE_DOMAIN_FOR_LINKS="${USE_DOMAIN_FOR_LINKS:-1}"
     export HTTPS_SITE_ENABLE="${HTTPS_SITE_ENABLE:-1}"
     export HTTPS_HTTP_MODE="${HTTPS_HTTP_MODE:-redirect}"
-    export AUTO_ENABLE_TROJAN="${AUTO_ENABLE_TROJAN:-0}"
-    export ENABLE_TROJAN="${ENABLE_TROJAN:-1}"
+    export AUTO_ENABLE_TROJAN=0
+    export ENABLE_TROJAN=0
     export ENABLE_HYSTERIA="${ENABLE_HYSTERIA:-1}"
     export HYSTERIA_OBFS_TYPE="${HYSTERIA_OBFS_TYPE:-salamander}"
     export REQUIRE_SECURE_TRANSPORT="${REQUIRE_SECURE_TRANSPORT:-1}"
@@ -86,8 +89,8 @@ configure_defaults() {
     export TLS_KEY_FILE="${TLS_KEY_FILE:-}"
     export HTTPS_SITE_ENABLE="${HTTPS_SITE_ENABLE:-0}"
     export HTTPS_HTTP_MODE="${HTTPS_HTTP_MODE:-allow}"
-    export AUTO_ENABLE_TROJAN="${AUTO_ENABLE_TROJAN:-0}"
-    export ENABLE_TROJAN="${ENABLE_TROJAN:-0}"
+    export AUTO_ENABLE_TROJAN=0
+    export ENABLE_TROJAN=0
   fi
 }
 
@@ -384,8 +387,8 @@ run_hysteria2() {
     die "A trusted TLS certificate is required. Use: one-click.sh hy2 your-domain.example"
   fi
   export ENABLE_HYSTERIA=1
-  export AUTO_ENABLE_TROJAN="${AUTO_ENABLE_TROJAN:-0}"
-  export ENABLE_TROJAN="${ENABLE_TROJAN:-0}"
+  export AUTO_ENABLE_TROJAN=0
+  export ENABLE_TROJAN=0
   log "No existing installation found; starting a fresh install with Hysteria2 enabled."
   run_install
 }
@@ -422,8 +425,8 @@ main() {
       fi
       validate_domains
       export ENABLE_HYSTERIA=1
-      export AUTO_ENABLE_TROJAN="${AUTO_ENABLE_TROJAN:-0}"
-      export ENABLE_TROJAN="${ENABLE_TROJAN:-0}"
+      export AUTO_ENABLE_TROJAN=0
+      export ENABLE_TROJAN=0
       configure_defaults
       run_hysteria2
       return

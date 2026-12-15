@@ -6,7 +6,7 @@ cd "$ROOT_DIR"
 
 [ -f .env ] || { echo ".env not found. Run install.sh first." >&2; exit 1; }
 
-OVERRIDE_KEYS=(REQUESTED_DOMAIN_NAMES APPLY_AFTER_DOMAIN AUTO_ENABLE_TROJAN RECREATE_ON_DOMAIN_UPDATE RECREATE_MANAGED_INBOUNDS STRICT_DOMAIN_CERT REQUIRE_DOMAIN_ORIGIN SKIP_FIREWALL_UPDATE)
+OVERRIDE_KEYS=(REQUESTED_DOMAIN_NAMES APPLY_AFTER_DOMAIN DOMAIN_PORT_REMAP RECREATE_ON_DOMAIN_UPDATE RECREATE_MANAGED_INBOUNDS STRICT_DOMAIN_CERT REQUIRE_DOMAIN_ORIGIN SKIP_FIREWALL_UPDATE SKIP_SUBSCRIPTION_RECONCILE)
 for key in "${OVERRIDE_KEYS[@]}"; do
   if [ "${!key+x}" = "x" ]; then
     printf -v "__override_${key}" '%s' "${!key}"
@@ -25,6 +25,9 @@ for key in "${OVERRIDE_KEYS[@]}"; do
     export "$key"
   fi
 done
+AUTO_ENABLE_TROJAN=0
+ENABLE_TROJAN=0
+DOMAIN_PORT_REMAP="${DOMAIN_PORT_REMAP:-445:8454}"
 REQUESTED_DOMAIN_NAMES="${REQUESTED_DOMAIN_NAMES:-}"
 
 XUI_CONTAINER="${XUI_CONTAINER:-3xui}"
@@ -827,12 +830,6 @@ configure_firewall_ports() {
   if [ "${HTTPS_SITE_ENABLE:-0}" = "1" ]; then
     ports+=("${SITE_HTTPS_PORT:-443}/tcp")
   fi
-  if [ "${ENABLE_TROJAN:-0}" = "1" ] || [ "${AUTO_ENABLE_TROJAN:-0}" = "1" ]; then
-    local trojan_port
-    while IFS= read -r trojan_port; do
-      [ -n "$trojan_port" ] && ports+=("${trojan_port}/tcp")
-    done < <(domain_trojan_ports)
-  fi
   if [ "${ENABLE_SHADOWSOCKS:-0}" = "1" ]; then
     ports+=("${SHADOWSOCKS_PORT:-8388}/tcp" "${SHADOWSOCKS_PORT:-8388}/udp")
   fi
@@ -874,10 +871,27 @@ domain_node_values_for_ports() {
   printf '%s' "$values" | tr ',，;； ' '\n' | awk 'NF && !seen[$0]++'
 }
 
+apply_domain_port_remap() {
+  local port="$1" entry from to
+  local remaps="${DOMAIN_PORT_REMAP:-445:8454}"
+  [[ "$port" =~ ^[0-9]+$ ]] || { echo "Port remap input must be numeric: ${port}" >&2; return 1; }
+  while IFS= read -r entry; do
+    entry="${entry//[[:space:]]/}"
+    [ -n "$entry" ] || continue
+    [[ "$entry" == *:* ]] || { echo "Invalid DOMAIN_PORT_REMAP entry: ${entry}" >&2; return 1; }
+    from="${entry%%:*}"
+    to="${entry#*:}"
+    [[ "$from" =~ ^[0-9]+$ && "$to" =~ ^[0-9]+$ ]] || { echo "Invalid DOMAIN_PORT_REMAP entry: ${entry}" >&2; return 1; }
+    [ "$from" -ge 1 ] && [ "$from" -le 65535 ] && [ "$to" -ge 1 ] && [ "$to" -le 65535 ] || { echo "DOMAIN_PORT_REMAP ports must be between 1 and 65535: ${entry}" >&2; return 1; }
+    if [ "$port" -eq "$from" ]; then port="$to"; fi
+  done < <(printf '%s\n' "$remaps" | tr ',;' '\n')
+  printf '%s' "$port"
+}
+
 domain_reality_ports() {
   local count base step i
   if ! truthy "${DOMAIN_PORT_MODE:-1}"; then
-    printf '%s\n' "${REALITY_PORT:-443}"
+    printf '%s\n' "$(apply_domain_port_remap "${REALITY_PORT:-443}")"
     return
   fi
   count="$(domain_node_values_for_ports | awk 'NF { count++ } END { print count + 0 }')"
@@ -892,14 +906,14 @@ domain_reality_ports() {
   [[ "$step" =~ ^[0-9]+$ ]] || step=1
   [ "$step" -ge 1 ] || step=1
   for ((i = 0; i < count; i++)); do
-    printf '%d\n' $((base + i * step))
+    printf '%s\n' "$(apply_domain_port_remap "$((base + i * step))")"
   done
 }
 
 domain_trojan_ports() {
   local count base step i
   if ! truthy "${DOMAIN_PORT_MODE:-1}"; then
-    printf '%s\n' "${TROJAN_PORT:-9443}"
+    printf '%s\n' "$(apply_domain_port_remap "${TROJAN_PORT:-9443}")"
     return
   fi
   count="$(domain_node_values_for_ports | awk 'NF { count++ } END { print count + 0 }')"
@@ -911,7 +925,7 @@ domain_trojan_ports() {
   [[ "$step" =~ ^[0-9]+$ ]] || step=1
   [ "$step" -ge 1 ] || step=1
   for ((i = 0; i < count; i++)); do
-    printf '%d\n' $((base + i * step))
+    printf '%s\n' "$(apply_domain_port_remap "$((base + i * step))")"
   done
 }
 
@@ -1179,10 +1193,10 @@ main() {
   set_env_var PENDING_DOMAIN_NAMES "$pending_domains"
   PENDING_DOMAIN_NAMES="$pending_domains"
 
-  if [ "$AUTO_ENABLE_TROJAN" = "1" ]; then
-    set_env_var ENABLE_TROJAN "1"
-    ENABLE_TROJAN="1"
-  fi
+  set_env_var AUTO_ENABLE_TROJAN "0"
+  set_env_var ENABLE_TROJAN "0"
+  AUTO_ENABLE_TROJAN=0
+  ENABLE_TROJAN=0
 
   if [ "${SKIP_FIREWALL_UPDATE:-0}" != "1" ]; then
     configure_firewall_ports
@@ -1190,7 +1204,7 @@ main() {
   secure_panel_for_https
 
   if [ "${APPLY_AFTER_DOMAIN:-1}" = "1" ] && docker inspect "$XUI_CONTAINER" >/dev/null 2>&1; then
-    ENABLE_TROJAN="${ENABLE_TROJAN:-0}" RECREATE_MANAGED_INBOUNDS="${RECREATE_MANAGED_INBOUNDS:-0}" ./scripts/apply-presets.sh || true
+    ENABLE_TROJAN=0 RECREATE_MANAGED_INBOUNDS="${RECREATE_MANAGED_INBOUNDS:-0}" ./scripts/apply-presets.sh || true
   fi
   if [ "${APPLY_AFTER_DOMAIN:-1}" = "1" ] && [ "${ENABLE_PROTOCOL_GUARD:-1}" = "1" ] && [ -x ./scripts/protocol-guard.sh ] && docker inspect "$XUI_CONTAINER" >/dev/null 2>&1; then
     PROTOCOL_GUARD_ACTION="${PROTOCOL_GUARD_ACTION:-disable}" ./scripts/protocol-guard.sh || true
@@ -1202,14 +1216,14 @@ main() {
 
   start_mask_site
 
-  if [ "${HTTPS_SITE_ENABLE:-0}" = "1" ] && [ -x ./scripts/xui-builtin-subscription.sh ]; then
+  if [ "${SKIP_SUBSCRIPTION_RECONCILE:-0}" != "1" ] && [ "${HTTPS_SITE_ENABLE:-0}" = "1" ] && [ -x ./scripts/xui-builtin-subscription.sh ]; then
     if [ "${APPLY_AFTER_DOMAIN:-1}" = "0" ]; then
       XUI_BUILTIN_RESTART=0 ./scripts/xui-builtin-subscription.sh || true
     else
       ./scripts/xui-builtin-subscription.sh || true
     fi
   fi
-  if [ -x ./scripts/subscription.sh ]; then
+  if [ "${SKIP_SUBSCRIPTION_RECONCILE:-0}" != "1" ] && [ -x ./scripts/subscription.sh ]; then
     if [ "${APPLY_AFTER_DOMAIN:-1}" = "0" ]; then
       ./scripts/subscription.sh --refresh-only || true
     else
@@ -1223,9 +1237,6 @@ main() {
   echo "  主域名: ${primary}"
   echo "  Web入口: $(web_origin "$primary")/"
   echo "  VLESS Reality端口: $(domain_reality_ports | awk 'NF && !seen[$0]++ { printf "%s%s", sep, $0; sep=", " }')"
-  if [ "${ENABLE_TROJAN:-0}" = "1" ] || [ "${AUTO_ENABLE_TROJAN:-0}" = "1" ]; then
-    echo "  Trojan WS TLS端口: $(domain_trojan_ports | awk 'NF && !seen[$0]++ { printf "%s%s", sep, $0; sep=", " }')"
-  fi
   echo "  订阅转换: $(web_origin "$primary")/sub/"
   if [ -n "${XUI_BUILTIN_SUB_PATH:-}" ]; then
     echo "  3X-UI内置订阅: $(web_origin "$primary")${XUI_BUILTIN_SUB_PATH}"

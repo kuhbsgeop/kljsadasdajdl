@@ -1,3 +1,4 @@
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -31,6 +32,33 @@ class ApplyPresetsTests(unittest.TestCase):
         token_fn = source.split("api_token() {", 1)[1].split("\n}\n\nwait_api()", 1)[0]
         self.assertIn(">&2", token_fn)
         self.assertNotIn('log "Saved panel API token is stale', token_fn)
+
+    def test_domain_port_remap_moves_only_the_exact_blocked_port(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+
+        def function(name):
+            start = source.index(f"{name}() {{")
+            end = source.index("\n}\n", start) + 2
+            return source[start:end]
+
+        script = "\n".join([
+            function("apply_domain_port_remap"),
+            function("domain_port_base"),
+            function("domain_port_for_index"),
+            "DOMAIN_PORT_START=444 DOMAIN_PORT_STEP=1 DOMAIN_PORT_REMAP=445:8454",
+            'for i in 0 1 2; do domain_port_for_index "$i"; echo; done',
+            "DOMAIN_PORT_START=8443",
+            'for i in 0 1 2; do domain_port_for_index "$i"; echo; done',
+        ])
+        result = subprocess.run(["bash", "-c", script], text=True, capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["444", "8454", "446", "8443", "8444", "8445"])
+
+    def test_trojan_ws_tls_inbound_is_hard_disabled(self):
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("ENABLE_TROJAN=0", source)
+        function = source.split("write_trojan_optional() {", 1)[1].split("\n}", 1)[0]
+        self.assertTrue(function.lstrip().startswith("return 0"))
 
 if __name__ == "__main__":
     unittest.main()
