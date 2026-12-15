@@ -541,7 +541,7 @@ domain_cert_menu() {
   set_env_var DOMAIN_NODE_MODE "1"
   set_env_var DOMAIN_PORT_MODE "1"
   set_env_var DOMAIN_PORT_STEP "${DOMAIN_PORT_STEP:-1}"
-  set_env_var DOMAIN_PORT_REMAP "${DOMAIN_PORT_REMAP:-445:8454}"
+  set_env_var DOMAIN_PORT_REMAP "${DOMAIN_PORT_REMAP:-445:8454,8447:8455}"
   set_env_var RECREATE_ON_DOMAIN_UPDATE "0"
   set_env_var RECREATE_MANAGED_INBOUNDS "0"
   set_env_var ENABLE_PROTOCOL_GUARD "1"

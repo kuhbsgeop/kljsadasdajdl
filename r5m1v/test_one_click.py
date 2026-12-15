@@ -77,7 +77,7 @@ class OneClickTests(unittest.TestCase):
     def test_domain_install_forces_trojan_ws_tls_off_and_sets_port_remap(self):
         result = self.run_one_click("example.com", trojan_env="1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("trojan=0|auto_trojan=0|port_remap=445:8454", result.stdout)
+        self.assertIn("trojan=0|auto_trojan=0|port_remap=445:8454,8447:8455", result.stdout)
 
     def test_installer_has_no_trojan_ws_tls_setup_prompt(self):
         installer = (ROOT / "install.sh").read_text(encoding="utf-8")
