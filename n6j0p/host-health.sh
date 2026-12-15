@@ -13,6 +13,45 @@ capacity() {
   fi
   printf '%s\n' "$target"
 }
+
+network_counter_deltas() {
+  command -v nstat >/dev/null || return 0
+  local state_dir="${HOST_HEALTH_STATE_DIR:-/var/lib/3xui-host-health}"
+  local current_file previous_file name value previous delta
+  mkdir -p "$state_dir" 2>/dev/null || { log "WARNING: network counter state directory unavailable"; return 0; }
+  chmod 700 "$state_dir" 2>/dev/null || true
+  current_file="$(mktemp "$state_dir/.nstat.XXXXXX" 2>/dev/null)" || { log "WARNING: network counter snapshot unavailable"; return 0; }
+  nstat -az 2>/dev/null | awk '$1 ~ /^(TcpRetransSegs|TcpExtListenDrops|TcpExtListenOverflows|UdpRcvbufErrors|UdpSndbufErrors|IpInDiscards|IpOutDiscards)$/ {print $1, $2}' > "$current_file" || true
+  if [[ ! -s "$current_file" ]]; then rm -f "$current_file"; return 0; fi
+  previous_file="$state_dir/nstat.previous"
+  if [[ -s "$previous_file" ]]; then
+    while read -r name value; do
+      [[ "$value" =~ ^[0-9]+$ ]] || continue
+      previous="$(awk -v key="$name" '$1==key {print $2; exit}' "$previous_file")"
+      if [[ "$previous" =~ ^[0-9]+$ ]] && (( value >= previous )); then
+        delta=$((value - previous))
+      else
+        delta="$value"
+      fi
+      log "network_counter_delta $name=$delta"
+      case "$name" in
+        UdpRcvbufErrors|UdpSndbufErrors)
+          if (( delta >= 50 )); then log "WARNING: $name increased by $delta since previous check"; fi
+          ;;
+        TcpRetransSegs)
+          if (( delta >= 1000 )); then log "WARNING: TCP retransmissions increased by $delta since previous check"; fi
+          ;;
+        TcpExtListenDrops|TcpExtListenOverflows|IpInDiscards|IpOutDiscards)
+          if (( delta >= 10 )); then log "WARNING: $name increased by $delta since previous check"; fi
+          ;;
+      esac
+    done < "$current_file"
+  else
+    log "network_counter_delta=baseline"
+  fi
+  mv -f "$current_file" "$previous_file"
+  chmod 600 "$previous_file"
+}
 case "${1:---check}" in
   --capacity) [[ "${2:-}" =~ ^[0-9]+$ ]] || exit 2; capacity "$2"; exit ;;
   --install|--check) ;;
@@ -152,6 +191,7 @@ fi
 if command -v nstat >/dev/null; then
   counters="$(nstat -az 2>/dev/null | awk '$1 ~ /^(TcpRetransSegs|TcpExtListenDrops|TcpExtListenOverflows|UdpRcvbufErrors|UdpSndbufErrors|IpInDiscards|IpOutDiscards)$/ {printf "%s%s=%s",sep,$1,$2;sep=" "}' || true)"
   log "network_counters ${counters:-unavailable}"
+  network_counter_deltas
 fi
 if command -v journalctl >/dev/null; then
   # Report counts only; never emit source addresses, credentials or traffic logs.

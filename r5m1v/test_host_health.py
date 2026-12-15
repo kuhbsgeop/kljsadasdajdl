@@ -49,6 +49,35 @@ class HostHealthTests(unittest.TestCase):
             self.assertNotIn(external_probe, source)
         self.assertNotIn("conntrack -F", source)
 
+    def test_network_counter_delta_warnings_detect_spikes_without_external_probes(self):
+        source = SCRIPT.read_text()
+        block = "network_counter_deltas() {" + source.split("network_counter_deltas() {", 1)[1].split("\n}\n", 1)[0] + "\n}"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bindir = root / "bin"
+            bindir.mkdir()
+            fake_nstat = bindir / "nstat"
+            fake_nstat.write_text("#!/bin/sh\ncat \"$NSTAT_OUTPUT\"\n")
+            fake_nstat.chmod(0o755)
+            output = root / "nstat.txt"
+            output.write_text("UdpRcvbufErrors 100\nUdpSndbufErrors 0\nTcpRetransSegs 100\nIpOutDiscards 0\n")
+            script = "\n".join([
+                "log() { printf '%s\\n' \"$*\"; }",
+                block,
+                f'export HOST_HEALTH_STATE_DIR="{root / "state"}"',
+                f'export NSTAT_OUTPUT="{output}"',
+                'network_counter_deltas',
+                f'printf "UdpRcvbufErrors 160\\nUdpSndbufErrors 0\\nTcpRetransSegs 1200\\nIpOutDiscards 0\\n" > "{output}"',
+                'network_counter_deltas',
+            ])
+            result = subprocess.run(["bash", "-c", script], text=True, capture_output=True,
+                                    env={**__import__("os").environ, "PATH": f"{bindir}:{__import__('os').environ['PATH']}"},
+                                    check=True)
+            self.assertIn("network_counter_delta=baseline", result.stdout)
+            self.assertIn("network_counter_delta UdpRcvbufErrors=60", result.stdout)
+            self.assertIn("WARNING: UdpRcvbufErrors increased by 60", result.stdout)
+            self.assertIn("WARNING: TCP retransmissions increased by 1100", result.stdout)
+
     def test_presets_and_subscription_skip_unneeded_restart(self):
         presets = (ROOT / "n6j0p/apply-presets.sh").read_text()
         sub = (ROOT / "n6j0p/xui-builtin-subscription.sh").read_text()
