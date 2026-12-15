@@ -56,8 +56,11 @@ HY2 逐节点备用客户端必须通过 3X-UI 专用 clients/add API 创建并�
 - 3.5.yaml 会动态识别当前 VPS 的公网 IPv4/IPv6，并将 SERVER_ADDR、DOMAIN_NAMES、SERVER_ALIASES、TLS_SERVER_NAME 中的节点/管理域名作为端点例外；IP 与域名 DIRECT 规则放在用户规则前，域名同步进入 dns.fake-ip-filter。没有固定写死某台 VPS 的地址，迁移或换 IP 后重新运行规则脚本即可更新。
 - 安装自检会进一步确认 VPS 端点 DIRECT 规则确实位于 `rules:` 最前面，避免被后续代理规则或 `MATCH` 覆盖。macOS 使用 Shadowrocket TUN 时，系统路由表仍可能显示 `utun`，普通 `ping` 也可能被 TUN 接管；实际检查公网链路应使用 `ping -b en0 -c 4 <VPS_IP>` 和 `nc -b en0 -vz <VPS_IP> 22`。一键安装运行在 VPS 上，不能替用户修改 Mac 本机的 Shadowrocket 配置或路由表。
 
-- `scripts/upgrade-clash-rules.py` 在安装、订阅刷新、协调更新和每日维护时管理 `3.5.yaml` 的 CN/GFW 规则及 geodata；先备份，再原子替换；下载失败时保留最后一次有效规则数据，不重启 Xray。
+- `k4q8c/sub/config/3.5.yaml` 是新安装使用的 3.5 规则模板。更新程序保留用户上传/编辑的完整配置，但 `scripts/upgrade-clash-rules.py` 会用标记块自动同步托管的 Geosite/GEOIP 应用规则、CN/GFW 规则和 VPS 端点 DIRECT 例外；用户自定义规则仍保留原有优先级。
+- 托管应用规则使用 MetaCubeX geosite/geoip 数据：私有网段直连、广告分类、OpenAI、Telegram、YouTube、Netflix、Bahamut、Bilibili、Google、GitHub、Spotify、Twitter、TikTok、Pixiv、Microsoft、OneDrive、Apple、Steam 等按现有策略组分流；中国区 Apple/Microsoft/Steam 游戏分类跟随 `CN_TRAFFIC_MODE`（默认直连，严格模式拒绝）；GFW 规则之后用 `GEOSITE,geolocation-!cn` 兜底分流未命中的海外域名。
 - 默认 `CN_TRAFFIC_MODE=direct`：`RULE-SET,kit-cn`、`GEOSITE,cn`、`DOMAIN-SUFFIX,cn` 和 `GEOIP,CN` 都走 `DIRECT`，中国大陆目的流量不会经过代理节点。`CN_TRAFFIC_MODE=reject` 是可选严格模式，会拒绝访问中国大陆目的 IP/域名，可能导致国内 App、支付、地图和 CDN 不可用。它只影响客户端访问的目的地，不会阻止中国大陆用户连接 VPS。
+- `scripts/upgrade-clash-rules.py` 在安装、订阅刷新、协调更新和每日维护时更新规则数据；先备份，再原子替换；下载失败时保留最后一次有效规则数据，不重启 Xray。
+- `subconfig-api` 与主机使用同一份 `3.5.yaml`、同一更新脚本和 `runtime/clash-rules.lock`。用户点击 `/sub/` 刷新时会强制检查最新规则（大文件刷新至少间隔 15 分钟）；Clash 客户端实际拉取 `/render/clash` 或短订阅时，若规则超过默认 1 小时未检查也会自动刷新。规则数据与配置都在服务端更新，订阅内容随即包含最新规则；客户端 geodata 仍按 24 小时周期自动更新。
 - 默认 `CLASH_ALLOW_LAN=0`、`CLASH_DNS_LISTEN=127.0.0.1:1053`。确实需要局域网共享时，必须同时显式设 `CLASH_ALLOW_LAN=1` 和 `CLASH_DNS_LISTEN=0.0.0.0:1053`。
 - 香港、日本、美国、台湾、新加坡、韩国及奈飞组按当前订阅节点备注自动识别；没有匹配到地区节点时回退到“手动切换”，不留无效节点名或仅 DIRECT 的空组。节点删除后，旧节点名会从组内清理。
 - 手动修改 `.env` 中上述变量后，运行 `python3 scripts/upgrade-clash-rules.py` 重新应用；更新规则数据运行 `python3 scripts/upgrade-clash-rules.py --refresh`；检查运行 `python3 scripts/upgrade-clash-rules.py --check`。

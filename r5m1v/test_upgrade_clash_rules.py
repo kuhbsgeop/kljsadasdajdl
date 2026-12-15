@@ -2,6 +2,8 @@ import importlib.util
 import ipaddress
 import tempfile
 import unittest
+
+import yaml
 from pathlib import Path
 
 
@@ -146,18 +148,82 @@ class UpgradeClashRulesTests(unittest.TestCase):
 
     def test_real_35_template_gets_dynamic_endpoint_rules_idempotently(self):
         template = (ROOT / "k4q8c" / "sub" / "config" / "3.5.yaml").read_text(encoding="utf-8")
+        template_data = yaml.safe_load(template)
+        group_names = {group.get("name") for group in template_data.get("proxy-groups", [])}
+        for rule in rules.APP_RULES:
+            target = rule.split(",")[2]
+            if target not in {"DIRECT", "REJECT"}:
+                self.assertIn(target, group_names, f"missing proxy group for managed rule: {rule}")
         env = {
             "SERVER_ADDR": "45.77.222.81",
             "DOMAIN_NAMES": "fsdfsfsdfxcvxvg.heubhkldhuu.shop",
             "TLS_SERVER_NAME": "fsdfsfsdfxcvxvg.heubhkldhuu.shop",
         }
         with tempfile.TemporaryDirectory() as tmp:
-            first = rules.patch_config_text(template, None, Path(tmp), env)
-            second = rules.patch_config_text(first, None, Path(tmp), env)
+            rules_dir = Path(tmp)
+            for filename, minimum in (("kit-cn.mrs", 128), ("kit-gfw.mrs", 128), ("geoip.dat", 1024), ("geosite.dat", 1024)):
+                (rules_dir / filename).write_bytes(b"x" * minimum)
+            first = rules.patch_config_text(template, None, rules_dir, env)
+            second = rules.patch_config_text(first, None, rules_dir, env)
+            errors = rules.check_config(first, rules_dir, env)
+        self.assertEqual(errors, [])
         self.assertIn("IP-CIDR,45.77.222.81/32,DIRECT,no-resolve", first)
         self.assertIn("DOMAIN,fsdfsfsdfxcvxvg.heubhkldhuu.shop,DIRECT", first)
         self.assertIn("    - 'fsdfsfsdfxcvxvg.heubhkldhuu.shop'", first)
+        for rule in rules.APP_RULES:
+            self.assertIn(f"  - {rule}", first)
+        self.assertIn("GEOSITE,geolocation-!cn,🌍 国外媒体", first)
         self.assertEqual(first, second)
+
+    def test_managed_geosite_app_rules_are_inserted_after_user_rules_and_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rules_dir = Path(tmp)
+            for filename, minimum in (("kit-cn.mrs", 128), ("kit-gfw.mrs", 128), ("geoip.dat", 1024), ("geosite.dat", 1024)):
+                (rules_dir / filename).write_bytes(b"x" * minimum)
+            first = rules.patch_config_text(BASE_CONFIG, None, rules_dir)
+            second = rules.patch_config_text(first, None, rules_dir)
+            errors = rules.check_config(first, rules_dir)
+        self.assertEqual(first, second)
+        self.assertEqual(errors, [])
+        self.assertLess(first.index("DOMAIN,custom.example,🚀 节点选择"), first.index(rules.APP_RULE_BEGIN))
+        self.assertLess(first.index(rules.APP_RULE_END), first.index("RULE-SET,kit-cn,🎯 全球直连"))
+        self.assertLess(first.index("RULE-SET,kit-gfw,🚀 节点选择"), first.index("GEOSITE,geolocation-!cn,🌍 国外媒体"))
+        self.assertIn("GEOSITE,openai,💬 OpenAi", first)
+        self.assertIn("GEOSITE,category-ads-all,🛑 广告拦截", first)
+        self.assertIn("GEOIP,telegram,📲 电报消息", first)
+
+    def test_strict_cn_mode_also_rejects_cn_specific_geosite_categories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rules_dir = Path(tmp)
+            for filename, minimum in (("kit-cn.mrs", 128), ("kit-gfw.mrs", 128), ("geoip.dat", 1024), ("geosite.dat", 1024)):
+                (rules_dir / filename).write_bytes(b"x" * minimum)
+            configured = rules.patch_config_text(BASE_CONFIG, None, rules_dir, {"CN_TRAFFIC_MODE": "reject"})
+            errors = rules.check_config(configured, rules_dir, {"CN_TRAFFIC_MODE": "reject"})
+        self.assertEqual(errors, [])
+        self.assertIn("GEOSITE,apple-cn,REJECT", configured)
+        self.assertIn("GEOSITE,microsoft@cn,REJECT", configured)
+        self.assertIn("GEOSITE,steam@cn,REJECT", configured)
+        self.assertIn("GEOSITE,category-games@cn,REJECT", configured)
+
+    def test_managed_geosite_rule_validation_rejects_missing_or_misordered_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            configured = rules.patch_config_text(BASE_CONFIG, None, Path(tmp))
+            lines = configured.splitlines()
+            lines = [line for line in lines if line.strip() != "- GEOSITE,openai,💬 OpenAi"]
+            missing_errors = rules.check_config("\n".join(lines) + "\n", Path(tmp))
+            swapped = configured.replace(
+                "  - GEOSITE,private,🎯 全球直连\n  - GEOSITE,category-ads-all,🛑 广告拦截",
+                "  - GEOSITE,category-ads-all,🛑 广告拦截\n  - GEOSITE,private,🎯 全球直连",
+            )
+            order_errors = rules.check_config(swapped, Path(tmp))
+            lines = configured.splitlines()
+            cn_index = next(index for index, line in enumerate(lines) if line.strip() == "- GEOIP,CN,🎯 全球直连")
+            gfw_index = next(index for index, line in enumerate(lines) if line.strip() == "- RULE-SET,kit-gfw,🚀 节点选择")
+            lines[cn_index], lines[gfw_index] = lines[gfw_index], lines[cn_index]
+            cn_order_errors = rules.check_config("\n".join(lines) + "\n", Path(tmp))
+        self.assertTrue(any("managed geosite app rules are missing or out of order" in error for error in missing_errors))
+        self.assertTrue(any("managed geosite app rules are missing or out of order" in error for error in order_errors))
+        self.assertTrue(any("mainland China rules must precede the GFW proxy rule" in error for error in cn_order_errors))
 
     def test_user_rules_keep_priority_and_exact_duplicates_are_removed(self):
         with tempfile.TemporaryDirectory() as tmp:

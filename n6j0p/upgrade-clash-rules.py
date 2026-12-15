@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Safely maintain the managed China/GFW rule data in a user's Clash 3.5.yaml.
+"""Safely maintain the managed app, China and GFW rules in Clash 3.5.yaml.
 
-The user's existing custom rules are preserved. Managed CN rules are inserted
-after explicit user rules but before MATCH; the GFW provider is appended just
-before MATCH so app-specific groups keep their priority.
+The user's existing custom rules are preserved. VPS endpoint bypass rules stay
+first; managed app/geosite rules follow explicit user rules; mainland-China and
+GFW rules are ordered before the foreign-domain fallback and final MATCH.
 """
 from __future__ import annotations
 
@@ -31,6 +31,58 @@ UPSTREAMS = {
 }
 TOP_KEY = re.compile(r"^[A-Za-z0-9_-]+:\s*(?:#.*)?$")
 RULE_GFW = "RULE-SET,kit-gfw,🚀 节点选择"
+APP_RULE_BEGIN = "# BEGIN 3xui-selfhost-kit managed geosite app rules"
+APP_RULE_END = "# END 3xui-selfhost-kit managed geosite app rules"
+APP_RULES = (
+    "GEOSITE,private,🎯 全球直连",
+    "GEOSITE,category-ads-all,🛑 广告拦截",
+    "GEOSITE,openai,💬 OpenAi",
+    "GEOSITE,telegram,📲 电报消息",
+    "GEOSITE,youtube,📹 油管视频",
+    "GEOSITE,netflix,🎥 奈飞视频",
+    "GEOSITE,bahamut,📺 巴哈姆特",
+    "GEOSITE,bilibili,📺 哔哩哔哩",
+    "GEOSITE,biliintl,🌍 国外媒体",
+    "GEOSITE,google,🌍 国外媒体",
+    "GEOSITE,github,🌍 国外媒体",
+    "GEOSITE,spotify,🌍 国外媒体",
+    "GEOSITE,twitter,🌍 国外媒体",
+    "GEOSITE,tiktok,🌍 国外媒体",
+    "GEOSITE,pixiv,🌍 国外媒体",
+    "GEOSITE,category-scholar-!cn,🌍 国外媒体",
+    "GEOSITE,onedrive,Ⓜ️ 微软云盘",
+    "GEOSITE,apple-cn,🎯 全球直连",
+    "GEOSITE,microsoft@cn,🎯 全球直连",
+    "GEOSITE,steam@cn,🎯 全球直连",
+    "GEOSITE,category-games@cn,🎯 全球直连",
+    "GEOSITE,microsoft,Ⓜ️ 微软服务",
+    "GEOSITE,apple,🍎 苹果服务",
+    "GEOSITE,applemusic,🍎 苹果服务",
+    "GEOSITE,steam,🎮 游戏平台",
+    "GEOIP,private,🎯 全球直连,no-resolve",
+    "GEOIP,telegram,📲 电报消息",
+    "GEOIP,netflix,🎥 奈飞视频",
+    "GEOIP,google,🌍 国外媒体",
+    "GEOIP,twitter,🌍 国外媒体",
+    "GEOIP,facebook,🌍 国外媒体",
+)
+GEOLOCATION_FALLBACK_RULE = "GEOSITE,geolocation-!cn,🌍 国外媒体"
+CN_APP_RULE_KEYS = {
+    "GEOSITE,apple-cn",
+    "GEOSITE,microsoft@cn",
+    "GEOSITE,steam@cn",
+    "GEOSITE,category-games@cn",
+}
+
+
+def app_rules_for_cn_target(target: str) -> tuple[str, ...]:
+    result = []
+    for rule in APP_RULES:
+        parts = rule.split(",")
+        if len(parts) >= 3 and ",".join(parts[:2]) in CN_APP_RULE_KEYS:
+            parts[2] = target
+        result.append(",".join(parts))
+    return tuple(result)
 VPS_RULE_BEGIN = "# BEGIN 3xui-selfhost-kit managed VPS endpoint bypass"
 VPS_RULE_END = "# END 3xui-selfhost-kit managed VPS endpoint bypass"
 FAKE_IP_BEGIN = "    # BEGIN 3xui-selfhost-kit managed VPS endpoint fake-ip filter"
@@ -477,7 +529,8 @@ def patch_rules(lines: list[str], cn_target: str, endpoint_rules: list[str] | No
     start, end = find_top_block(lines, "rules")
     if start is None or end is None:
         raise ValueError("3.5.yaml has no top-level rules: block")
-    managed = {RULE_GFW}
+    app_rules = app_rules_for_cn_target(cn_target)
+    managed = {RULE_GFW, GEOLOCATION_FALLBACK_RULE, *APP_RULES, *app_rules}
     for target in ("🎯 全球直连", "REJECT"):
         managed.update(
             f"{kind},{value},{target}"
@@ -489,6 +542,7 @@ def patch_rules(lines: list[str], cn_target: str, endpoint_rules: list[str] | No
             )
         )
     body = remove_marked_block(lines[start + 1:end], VPS_RULE_BEGIN, VPS_RULE_END)
+    body = remove_marked_block(body, APP_RULE_BEGIN, APP_RULE_END)
     filtered: list[str] = []
     seen: set[str] = set()
     for line in body:
@@ -513,14 +567,16 @@ def patch_rules(lines: list[str], cn_target: str, endpoint_rules: list[str] | No
         (i for i, line in enumerate(filtered) if line.strip().startswith("- MATCH,")),
         len(filtered),
     )
+    app_rule_block = [APP_RULE_BEGIN, *(f"  - {rule}" for rule in app_rules), APP_RULE_END]
     managed_rules = [
         f"  - RULE-SET,kit-cn,{cn_target}",
         f"  - GEOSITE,cn,{cn_target}",
         f"  - DOMAIN-SUFFIX,cn,{cn_target}",
         f"  - GEOIP,CN,{cn_target}",
         f"  - {RULE_GFW}",
+        f"  - {GEOLOCATION_FALLBACK_RULE}",
     ]
-    filtered[match_index:match_index] = managed_rules
+    filtered[match_index:match_index] = app_rule_block + managed_rules
     return lines[:start + 1] + filtered + lines[end:]
 
 
@@ -553,8 +609,8 @@ def patch_config_text(
     return "\n".join(lines).rstrip() + "\n"
 
 
-def backup_file(path: Path) -> Path:
-    backup_dir = ROOT / "data" / "backups"
+def backup_file(path: Path, backup_dir: Path | None = None) -> Path:
+    backup_dir = backup_dir or ROOT / "data" / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     destination = backup_dir / f"{path.name}.before-clash-rules-{stamp}.bak"
@@ -661,7 +717,10 @@ def check_config(text: str, rules_dir: Path, env: dict[str, str] | None = None) 
     for host in hosts:
         if host not in configured_fake_ip_hosts:
             errors.append(f"missing VPS endpoint in dns.fake-ip-filter: {host}")
+    app_rules = app_rules_for_cn_target(cn_target)
     for required in (
+        *app_rules,
+        GEOLOCATION_FALLBACK_RULE,
         "ipv6: false",
         f"allow-lan: {allow_lan}",
         "geodata-mode: true",
@@ -704,8 +763,24 @@ def check_config(text: str, rules_dir: Path, env: dict[str, str] | None = None) 
         ]
     if len(rule_lines) != len(set(rule_lines)):
         errors.append("duplicate YAML list entries remain in the config")
+    if text.count(APP_RULE_BEGIN) != 1 or text.count(APP_RULE_END) != 1:
+        errors.append("managed geosite app rule markers are missing or duplicated")
     if endpoint_rules and rule_lines[:len(endpoint_rules)] != endpoint_rules:
         errors.append("managed VPS endpoint bypass rules must be the first entries in the rules block")
+    app_start = next((index for index, rule in enumerate(rule_lines) if rule == app_rules[0]), None)
+    if app_start is None or rule_lines[app_start:app_start + len(app_rules)] != list(app_rules):
+        errors.append("managed geosite app rules are missing or out of order")
+    else:
+        cn_start = next((index for index, rule in enumerate(rule_lines) if rule == f"RULE-SET,kit-cn,{cn_target}"), None)
+        if cn_start is None or app_start >= cn_start:
+            errors.append("managed geosite app rules must precede the mainland China rule block")
+    cn_end = next((index for index, rule in enumerate(rule_lines) if rule == f"GEOIP,CN,{cn_target}"), None)
+    gfw_start = next((index for index, rule in enumerate(rule_lines) if rule == RULE_GFW), None)
+    fallback_start = next((index for index, rule in enumerate(rule_lines) if rule == GEOLOCATION_FALLBACK_RULE), None)
+    if cn_end is None or gfw_start is None or cn_end >= gfw_start:
+        errors.append("mainland China rules must precede the GFW proxy rule")
+    if gfw_start is None or fallback_start is None or gfw_start >= fallback_start:
+        errors.append("foreign-domain fallback must follow the GFW rule set")
     return errors
 
 
@@ -717,13 +792,15 @@ def main() -> int:
     parser.add_argument("--target", default=str(ROOT / "site/sub/config/3.5.yaml"))
     parser.add_argument("--rules-dir", default=str(ROOT / "site/sub/rules"))
     parser.add_argument("--base-url", default="")
+    parser.add_argument("--backup-dir", default=str(ROOT / "data/backups"))
+    parser.add_argument("--lock-file", default=str(ROOT / "runtime/clash-rules.lock"))
     parser.add_argument("--no-backup", action="store_true")
     args = parser.parse_args()
 
     # Serialize config/data writes with subscription node-name synchronization.
     lock_handle = None
     if not args.check:
-        lock_path = ROOT / "runtime" / "clash-rules.lock"
+        lock_path = Path(args.lock_file)
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         lock_handle = lock_path.open("a+")
         fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
@@ -767,7 +844,7 @@ def main() -> int:
         return 1
     if updated != original:
         if not args.no_backup:
-            backup = backup_file(target)
+            backup = backup_file(target, Path(args.backup_dir))
             log(f"configuration backup saved: {backup}")
         atomic_write(target, updated)
         log(f"updated routing and DNS rules: {target}")

@@ -529,8 +529,11 @@ harden_file_permissions() {
   if [ -f .env ]; then
     chmod 600 .env
   fi
-  mkdir -p -m 700 runtime data/backups
-  chmod 700 runtime data/backups
+  mkdir -p -m 700 runtime data/backups data/backups/clash-rules site/sub/rules
+  chmod 700 runtime data/backups data/backups/clash-rules
+  chmod 755 site/sub/rules
+  touch runtime/clash-rules.lock
+  chmod 600 runtime/clash-rules.lock
   find data/backups -maxdepth 1 -type f -exec chmod 600 {} +
   if [ -f data/db/x-ui.db ]; then
     chmod 600 data/db/x-ui.db
@@ -810,7 +813,7 @@ configure_clash_rules() {
     log "upgrade-clash-rules.py not found; keeping the subscription template's existing routing rules."
     return 0
   fi
-  log "Refreshing managed Clash CN/GFW rules and securing local DNS defaults."
+  log "Refreshing managed Clash app/geosite, CN/GFW rules and secure local DNS defaults."
   if ! (cd "$INSTALL_DIR" && python3 scripts/upgrade-clash-rules.py --refresh); then
     log "WARNING: rule data refresh did not complete; existing subscription config and last-known-good rule files were preserved where available."
   fi
@@ -1757,6 +1760,12 @@ $(if [ -s "${INSTALL_DIR}/runtime/reality-dest-sites.txt" ]; then awk '{ printf 
     ping -b en0 -c 4 ${PUBLIC_IPV4:-${SERVER_ADDR:-your-server}}
     nc -b en0 -vz ${PUBLIC_IPV4:-${SERVER_ADDR:-your-server}} 22
   - A normal ping may be captured or answered locally by the TUN interface; do not use it alone to decide whether the VPS is down.
+
+18) Clash 3.5 rules synchronization
+  - The installer and subscription renderer share one managed rule updater and one server-side 3.5.yaml.
+  - App, media, private-network, mainland-China and GFW rules are refreshed from current geodata; existing custom rules keep their priority.
+  - The subscription page refresh button checks the latest 3.5 rules (large refreshes are limited to once per 15 minutes); client downloads automatically refresh stale rule data after one hour.
+  - Clients also auto-refresh geodata every 24 hours; no Xray/panel restart is needed for rule updates.
 EOF
   chmod 600 "$summary"
 }

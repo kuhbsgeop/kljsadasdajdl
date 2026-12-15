@@ -80,7 +80,7 @@ log "Refreshing subscription converter and editable 3.5.yaml UI."
 ./scripts/subscription.sh || ok=0
 
 if [ -f scripts/upgrade-clash-rules.py ]; then
-  log "Refreshing managed Clash CN/GFW rule data (no panel/core restart required)."
+  log "Refreshing managed Clash app/geosite, CN/GFW rule data (no panel/core restart required)."
   python3 scripts/upgrade-clash-rules.py --refresh || ok=0
 fi
 

@@ -387,12 +387,18 @@ write_web_ui() {
     }
     async function refreshLinks() {
       try {
+        document.getElementById("allLinksStatus").textContent = "正在同步节点并检查服务器 3.5 规则...";
         const response = await fetch(location.origin + "/subconfig-api/refresh-public-links", {method: "POST"});
         const data = await response.json();
         if (!response.ok || !data.success) throw new Error(data.error || response.statusText);
         const result = await buildClash35Link();
+        const rulesStatus = data.rules
+          ? (data.rules.success
+              ? (data.rules.cached ? "服务器 3.5 规则已是最新。" : "服务器 3.5 规则已同步。")
+              : "服务器 3.5 规则更新失败，继续使用上次有效规则。")
+          : "服务器 3.5 规则状态暂不可用。";
         document.getElementById("allLinksStatus").textContent =
-          (data.cached ? "已使用最近同步" : "已同步") + " " + data.count + " 条当前节点。";
+          (data.cached ? "已使用最近同步" : "已同步") + " " + data.count + " 条当前节点；" + rulesStatus;
       } catch (error) {
         document.getElementById("allLinksStatus").textContent = "同步失败，已保留当前订阅: " + error.message;
         await build();
@@ -473,6 +479,11 @@ start_subscription_services() {
   if [ "${ENABLE_SUBCONVERTER:-1}" != "1" ]; then
     return
   fi
+  mkdir -p runtime data/backups/clash-rules site/sub/rules
+  chmod 700 data/backups/clash-rules
+  chmod 755 site/sub/rules
+  touch runtime/clash-rules.lock
+  chmod 600 runtime/clash-rules.lock
   docker compose pull subconverter
   docker compose up -d subconverter
   if [ "${ENABLE_SUB_CONFIG_EDITOR:-1}" = "1" ]; then
@@ -510,12 +521,16 @@ refresh_links_from_api() {
 }
 
 sync_subscription_rules() {
-  [ -s "site/subscriptions/${SUBSCRIPTION_TOKEN}.txt" ] || return 0
-  if [ -f scripts/sync_rules_names.py ]; then
+  local refresh_data="${1:-0}"
+  if [ -s "site/subscriptions/${SUBSCRIPTION_TOKEN}.txt" ] && [ -f scripts/sync_rules_names.py ]; then
     python3 scripts/sync_rules_names.py . || echo "Warning: node-name/region-group sync did not complete." >&2
   fi
   if [ -f scripts/upgrade-clash-rules.py ]; then
-    python3 scripts/upgrade-clash-rules.py || echo "Warning: managed Clash routing/DNS rules could not be applied." >&2
+    if [ "$refresh_data" = "1" ]; then
+      python3 scripts/upgrade-clash-rules.py --refresh || echo "Warning: managed Clash app/CN/GFW routing and DNS rules could not be refreshed; keeping the last known-good config/data." >&2
+    else
+      python3 scripts/upgrade-clash-rules.py || echo "Warning: managed Clash app/CN/GFW routing and DNS rules could not be applied; keeping the last known-good config/data." >&2
+    fi
   fi
 }
 
@@ -545,7 +560,7 @@ main() {
 if [ "${1:-}" = "--refresh-only" ]; then
   ensure_xui_api_env
   refresh_links_from_api
-  sync_subscription_rules
+  sync_subscription_rules 1
   exit $?
 fi
 

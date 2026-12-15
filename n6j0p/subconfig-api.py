@@ -4,6 +4,8 @@ import ipaddress
 import os
 import secrets
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -41,6 +43,16 @@ SHORT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,32}$")
 MANAGED_SOURCE = "__xui_managed__"
 PUBLIC_REFRESH_LOCK = threading.Lock()
 PUBLIC_REFRESH_STATE = {"at": 0.0, "count": 0}
+CLASH_RULES_UPDATER = Path(os.environ.get("CLASH_RULES_UPDATER", "/app/upgrade-clash-rules.py"))
+CLASH_RULES_DIR = Path(os.environ.get("CLASH_RULES_DIR", "/rules"))
+CLASH_RULES_BACKUP_DIR = Path(os.environ.get("CLASH_RULES_BACKUP_DIR", "/backups"))
+CLASH_RULES_LOCK_FILE = Path(os.environ.get("CLASH_RULES_LOCK_FILE", "/runtime/clash-rules.lock"))
+CLASH_RULES_REFRESH_STATE_FILE = Path(os.environ.get("CLASH_RULES_REFRESH_STATE_FILE", "/data/clash-rules-refresh.json"))
+CLASH_RULES_REFRESH_INTERVAL = max(300, int(os.environ.get("CLASH_RULES_REFRESH_INTERVAL", "3600")))
+CLASH_RULES_REFRESH_RETRY_INTERVAL = max(60, int(os.environ.get("CLASH_RULES_REFRESH_RETRY_INTERVAL", "900")))
+CLASH_RULES_REFRESH_MIN_INTERVAL = max(60, int(os.environ.get("CLASH_RULES_REFRESH_MIN_INTERVAL", "900")))
+CLASH_RULES_REFRESH_TIMEOUT = max(30, int(os.environ.get("CLASH_RULES_REFRESH_TIMEOUT", "240")))
+CLASH_RULES_REFRESH_LOCK = threading.Lock()
 REGION_GROUP_PATTERNS = {
     "🇭🇰 香港节点": r"香港|Hong\s*Kong|HKG|(?<![A-Za-z])HK(?![A-Za-z])",
     "🇯🇵 日本节点": r"日本|Japan|Tokyo|东京|Osaka|大阪|(?<![A-Za-z])JP(?![A-Za-z])",
@@ -271,6 +283,146 @@ def load_config_text(source):
     return validate_config_text(fetch_remote_text(source))
 
 
+def read_clash_rules_refresh_state():
+    try:
+        state = json.loads(CLASH_RULES_REFRESH_STATE_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def write_clash_rules_refresh_state(state):
+    path = CLASH_RULES_REFRESH_STATE_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix=".clash-rules-refresh.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(state, handle, ensure_ascii=False, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp_name, 0o600)
+        os.replace(temp_name, path)
+    finally:
+        try:
+            os.unlink(temp_name)
+        except FileNotFoundError:
+            pass
+
+
+def refresh_managed_clash_rules(force=False):
+    """Refresh the shared 3.5.yaml rule source before subscriptions are rendered.
+
+    Subscriber GETs refresh stale data at the configured interval. The public
+    refresh button can force a newer check, subject to a minimum interval; failed
+    downloads use a longer retry cooldown and keep the last usable config/data.
+    """
+    now = time.time()
+    with CLASH_RULES_REFRESH_LOCK:
+        state = read_clash_rules_refresh_state()
+        try:
+            last_success = float(state.get("last_success", 0) or 0)
+            last_attempt = float(state.get("last_attempt", 0) or 0)
+        except (TypeError, ValueError):
+            last_success = last_attempt = 0.0
+
+        if not force and last_success and now - last_success < CLASH_RULES_REFRESH_INTERVAL:
+            return {"success": True, "updated": False, "cached": True, "last_success": last_success}
+
+        retry_cooldown = (
+            CLASH_RULES_REFRESH_RETRY_INTERVAL if state.get("last_error")
+            else CLASH_RULES_REFRESH_MIN_INTERVAL
+        )
+        if last_attempt and now - last_attempt < retry_cooldown:
+            last_success_fresh = bool(last_success and now - last_success < CLASH_RULES_REFRESH_INTERVAL)
+            result = {"success": last_success_fresh, "updated": False, "cached": True}
+            if state.get("last_error"):
+                result["error"] = str(state["last_error"])
+            elif not last_success_fresh:
+                result["error"] = "Rule refresh is temporarily in cooldown; the previous rule data remains in place."
+            if last_success:
+                result["last_success"] = last_success
+            return result
+
+        if not CLASH_RULES_UPDATER.is_file():
+            error = f"Managed Clash rule updater is missing: {CLASH_RULES_UPDATER}"
+            state.update(last_attempt=now, last_error=error)
+            try:
+                write_clash_rules_refresh_state(state)
+            except OSError:
+                pass
+            return {"success": False, "updated": False, "cached": False, "error": error}
+        if not CONFIG_PATH.is_file():
+            error = f"Clash 3.5 config is missing: {CONFIG_PATH}"
+            state.update(last_attempt=now, last_error=error)
+            try:
+                write_clash_rules_refresh_state(state)
+            except OSError:
+                pass
+            return {"success": False, "updated": False, "cached": False, "error": error}
+
+        state["last_attempt"] = now
+        try:
+            write_clash_rules_refresh_state(state)
+        except OSError as exc:
+            print(f"[clash-rules] Could not persist refresh state: {exc}", flush=True)
+
+        command = [
+            sys.executable,
+            str(CLASH_RULES_UPDATER),
+            "--refresh",
+            "--target", str(CONFIG_PATH),
+            "--rules-dir", str(CLASH_RULES_DIR),
+            "--backup-dir", str(CLASH_RULES_BACKUP_DIR),
+            "--lock-file", str(CLASH_RULES_LOCK_FILE),
+        ]
+        try:
+            completed = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=CLASH_RULES_REFRESH_TIMEOUT,
+                check=False,
+            )
+            if completed.returncode != 0:
+                detail = (completed.stderr or completed.stdout or "").strip()
+                error = detail[-1200:] or f"Rule updater exited with status {completed.returncode}."
+                state["last_error"] = error
+                try:
+                    write_clash_rules_refresh_state(state)
+                except OSError:
+                    pass
+                print(f"[clash-rules] Refresh failed; retaining the last usable config/data: {error}", flush=True)
+                return {"success": False, "updated": False, "cached": False, "error": error}
+        except subprocess.TimeoutExpired:
+            error = f"Rule refresh timed out after {CLASH_RULES_REFRESH_TIMEOUT} seconds."
+            state["last_error"] = error
+            try:
+                write_clash_rules_refresh_state(state)
+            except OSError:
+                pass
+            print(f"[clash-rules] {error}", flush=True)
+            return {"success": False, "updated": False, "cached": False, "error": error}
+        except OSError as exc:
+            error = f"Could not run managed rule updater: {exc}"
+            state["last_error"] = error
+            try:
+                write_clash_rules_refresh_state(state)
+            except OSError:
+                pass
+            print(f"[clash-rules] {error}", flush=True)
+            return {"success": False, "updated": False, "cached": False, "error": error}
+
+        last_success = time.time()
+        state.update(last_success=last_success, last_attempt=last_success)
+        state.pop("last_error", None)
+        try:
+            write_clash_rules_refresh_state(state)
+        except OSError as exc:
+            print(f"[clash-rules] Could not persist successful refresh state: {exc}", flush=True)
+        return {"success": True, "updated": True, "cached": False, "last_success": last_success}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "3xui-subconfig/1.0"
 
@@ -491,10 +643,11 @@ class Handler(BaseHTTPRequestHandler):
     def refresh_public_links(self):
         try:
             count, cached = refresh_public_subscription_links()
+            rules = refresh_managed_clash_rules(force=True)
         except Exception as exc:
             self.send_json(500, {"success": False, "error": str(exc)})
             return
-        self.send_json(200, {"success": True, "count": count, "cached": cached})
+        self.send_json(200, {"success": True, "count": count, "cached": cached, "rules": rules})
 
     def render_clash(self, parsed):
         params = parse_qs(parsed.query)
@@ -505,6 +658,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_text(401, "Unauthorized.")
             return
         try:
+            if not config_source:
+                refresh_managed_clash_rules()
             config_text = load_config_text(config_source)
             links = load_source_links(source)
             rendered = render_clash_config(config_text, links)
@@ -537,6 +692,8 @@ class Handler(BaseHTTPRequestHandler):
     def render_short_link(self, short_id):
         try:
             source, config_source = load_short_link(short_id)
+            if not config_source:
+                refresh_managed_clash_rules()
             config_text = load_config_text(config_source)
             links = load_source_links(source)
             rendered = render_clash_config(config_text, links)

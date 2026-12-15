@@ -321,5 +321,90 @@ rules:
             api.validate_config_text(broken)
 
 
+class ManagedClashRuleRefreshTests(unittest.TestCase):
+    def test_rule_updater_is_called_once_and_success_is_cached(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            updater = root / "upgrade-clash-rules.py"
+            updater.write_text("# updater stub\n", encoding="utf-8")
+            config = root / "3.5.yaml"
+            config.write_text("proxies: []\nproxy-groups: []\nrules: []\n", encoding="utf-8")
+            state = root / "clash-rules-refresh.json"
+            completed = api.subprocess.CompletedProcess(["python"], 0, stdout="ok", stderr="")
+            with mock.patch.object(api, "CLASH_RULES_UPDATER", updater), \
+                    mock.patch.object(api, "CONFIG_PATH", config), \
+                    mock.patch.object(api, "CLASH_RULES_DIR", root / "rules"), \
+                    mock.patch.object(api, "CLASH_RULES_BACKUP_DIR", root / "backups"), \
+                    mock.patch.object(api, "CLASH_RULES_LOCK_FILE", root / "clash-rules.lock"), \
+                    mock.patch.object(api, "CLASH_RULES_REFRESH_STATE_FILE", state), \
+                    mock.patch.object(api, "CLASH_RULES_REFRESH_INTERVAL", 3600), \
+                    mock.patch.object(api.subprocess, "run", return_value=completed) as run:
+                first = api.refresh_managed_clash_rules()
+                second = api.refresh_managed_clash_rules()
+
+        self.assertTrue(first["success"])
+        self.assertTrue(first["updated"])
+        self.assertTrue(second["success"])
+        self.assertTrue(second["cached"])
+        run.assert_called_once()
+        command = run.call_args.args[0]
+        self.assertIn("--refresh", command)
+        self.assertIn(str(config), command)
+        self.assertIn(str(root / "rules"), command)
+        self.assertIn(str(root / "backups"), command)
+        self.assertIn(str(root / "clash-rules.lock"), command)
+
+    def test_failed_rule_refresh_keeps_last_successful_state_and_backs_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            updater = root / "upgrade-clash-rules.py"
+            updater.write_text("# updater stub\n", encoding="utf-8")
+            config = root / "3.5.yaml"
+            config.write_text("proxies: []\nproxy-groups: []\nrules: []\n", encoding="utf-8")
+            state = root / "clash-rules-refresh.json"
+            failed = api.subprocess.CompletedProcess(["python"], 1, stdout="", stderr="upstream unavailable")
+            with mock.patch.object(api, "CLASH_RULES_UPDATER", updater), \
+                    mock.patch.object(api, "CONFIG_PATH", config), \
+                    mock.patch.object(api, "CLASH_RULES_DIR", root / "rules"), \
+                    mock.patch.object(api, "CLASH_RULES_BACKUP_DIR", root / "backups"), \
+                    mock.patch.object(api, "CLASH_RULES_LOCK_FILE", root / "clash-rules.lock"), \
+                    mock.patch.object(api, "CLASH_RULES_REFRESH_STATE_FILE", state), \
+                    mock.patch.object(api, "CLASH_RULES_REFRESH_RETRY_INTERVAL", 900), \
+                    mock.patch.object(api.subprocess, "run", return_value=failed) as run:
+                first = api.refresh_managed_clash_rules()
+                second = api.refresh_managed_clash_rules()
+
+        self.assertFalse(first["success"])
+        self.assertIn("upstream unavailable", first["error"])
+        self.assertFalse(second["success"])
+        self.assertTrue(second["cached"])
+        self.assertIn("upstream unavailable", second["error"])
+        run.assert_called_once()
+
+
+    def test_client_short_subscription_fetch_checks_managed_rules_before_render(self):
+        handler = mock.Mock()
+        with mock.patch.object(api, "load_short_link", return_value=("source", "")), \
+                mock.patch.object(api, "refresh_managed_clash_rules") as refresh_rules, \
+                mock.patch.object(api, "load_config_text", return_value="config"), \
+                mock.patch.object(api, "load_source_links", return_value=[VLESS]), \
+                mock.patch.object(api, "render_clash_config", return_value="rendered"):
+            api.Handler.render_short_link(handler, "abcdefgh")
+        refresh_rules.assert_called_once_with()
+        handler.send_clash.assert_called_once_with("rendered")
+
+    def test_public_subscription_refresh_reports_managed_35_rule_status(self):
+        handler = mock.Mock()
+        rules_status = {"success": True, "updated": True, "cached": False}
+        with mock.patch.object(api, "refresh_public_subscription_links", return_value=(7, False)), \
+                mock.patch.object(api, "refresh_managed_clash_rules", return_value=rules_status) as refresh_rules:
+            api.Handler.refresh_public_links(handler)
+        handler.send_json.assert_called_once_with(
+            200,
+            {"success": True, "count": 7, "cached": False, "rules": rules_status},
+        )
+        refresh_rules.assert_called_once_with(force=True)
+
+
 if __name__ == "__main__":
     unittest.main()

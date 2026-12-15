@@ -9920,5 +9920,39 @@ rules:
   - PROCESS-NAME,DownloadService.exe,🎯 全球直连
   - PROCESS-NAME,Weiyun.exe,🎯 全球直连
   - PROCESS-NAME,baidunetdisk.exe,🎯 全球直连
+  # BEGIN 3xui-selfhost-kit managed geosite app rules
+  - GEOSITE,private,🎯 全球直连
+  - GEOSITE,category-ads-all,🛑 广告拦截
+  - GEOSITE,openai,💬 OpenAi
+  - GEOSITE,telegram,📲 电报消息
+  - GEOSITE,youtube,📹 油管视频
+  - GEOSITE,netflix,🎥 奈飞视频
+  - GEOSITE,bahamut,📺 巴哈姆特
+  - GEOSITE,bilibili,📺 哔哩哔哩
+  - GEOSITE,biliintl,🌍 国外媒体
+  - GEOSITE,google,🌍 国外媒体
+  - GEOSITE,github,🌍 国外媒体
+  - GEOSITE,spotify,🌍 国外媒体
+  - GEOSITE,twitter,🌍 国外媒体
+  - GEOSITE,tiktok,🌍 国外媒体
+  - GEOSITE,pixiv,🌍 国外媒体
+  - GEOSITE,category-scholar-!cn,🌍 国外媒体
+  - GEOSITE,onedrive,Ⓜ️ 微软云盘
+  - GEOSITE,apple-cn,🎯 全球直连
+  - GEOSITE,microsoft@cn,🎯 全球直连
+  - GEOSITE,steam@cn,🎯 全球直连
+  - GEOSITE,category-games@cn,🎯 全球直连
+  - GEOSITE,microsoft,Ⓜ️ 微软服务
+  - GEOSITE,apple,🍎 苹果服务
+  - GEOSITE,applemusic,🍎 苹果服务
+  - GEOSITE,steam,🎮 游戏平台
+  - GEOIP,private,🎯 全球直连,no-resolve
+  - GEOIP,telegram,📲 电报消息
+  - GEOIP,netflix,🎥 奈飞视频
+  - GEOIP,google,🌍 国外媒体
+  - GEOIP,twitter,🌍 国外媒体
+  - GEOIP,facebook,🌍 国外媒体
+  # END 3xui-selfhost-kit managed geosite app rules
   - GEOIP,CN,🎯 全球直连
+  - GEOSITE,geolocation-!cn,🌍 国外媒体
   - MATCH,🐟 漏网之鱼

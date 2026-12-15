@@ -65,16 +65,42 @@ services:
       SUB_CONFIG_PORT: "27880"
       XUI_API_BASE: ${XUI_API_BASE:-http://127.0.0.1:${PANEL_PORT:-2053}/${WEB_BASE_PATH:-panel}}
       XUI_API_TOKEN: ${XUI_API_TOKEN:-}
+      SERVER_ADDR: ${SERVER_ADDR:-}
+      DOMAIN_NAMES: ${DOMAIN_NAMES:-}
+      TLS_SERVER_NAME: ${TLS_SERVER_NAME:-}
+      PUBLIC_IPV4: ${PUBLIC_IPV4:-}
+      PUBLIC_IPV6: ${PUBLIC_IPV6:-}
+      SERVER_PUBLIC_IPV4: ${SERVER_PUBLIC_IPV4:-}
+      SERVER_PUBLIC_IPV6: ${SERVER_PUBLIC_IPV6:-}
       SERVER_ALIASES: ${SERVER_ALIASES:-}
       SUBSCRIPTION_EXPAND_ALIASES: ${SUBSCRIPTION_EXPAND_ALIASES:-1}
       ALL_NODES_SUB_ID: ${ALL_NODES_SUB_ID:-}
       DOMAIN_NODE_MODE: ${DOMAIN_NODE_MODE:-1}
       PUBLIC_LINK_REFRESH_INTERVAL: ${PUBLIC_LINK_REFRESH_INTERVAL:-60}
+      CN_TRAFFIC_MODE: ${CN_TRAFFIC_MODE:-direct}
+      CLASH_ALLOW_LAN: ${CLASH_ALLOW_LAN:-0}
+      CLASH_DNS_LISTEN: ${CLASH_DNS_LISTEN:-127.0.0.1:1053}
+      RULE_PROVIDER_BASE_URL: ${RULE_PROVIDER_BASE_URL:-}
+      HTTPS_SITE_ENABLE: ${HTTPS_SITE_ENABLE:-0}
+      SITE_HTTP_PORT: ${SITE_HTTP_PORT:-80}
+      CLASH_RULES_UPDATER: /app/upgrade-clash-rules.py
+      CLASH_RULES_DIR: /rules
+      CLASH_RULES_BACKUP_DIR: /backups
+      CLASH_RULES_LOCK_FILE: /runtime/clash-rules.lock
+      CLASH_RULES_REFRESH_STATE_FILE: /data/clash-rules-refresh.json
+      CLASH_RULES_REFRESH_INTERVAL: ${CLASH_RULES_REFRESH_INTERVAL:-3600}
+      CLASH_RULES_REFRESH_RETRY_INTERVAL: ${CLASH_RULES_REFRESH_RETRY_INTERVAL:-900}
+      CLASH_RULES_REFRESH_MIN_INTERVAL: ${CLASH_RULES_REFRESH_MIN_INTERVAL:-900}
+      CLASH_RULES_REFRESH_TIMEOUT: ${CLASH_RULES_REFRESH_TIMEOUT:-240}
     volumes:
       - ./scripts/subconfig-api.py:/app/subconfig-api.py:ro
+      - ./scripts/upgrade-clash-rules.py:/app/upgrade-clash-rules.py:ro
       - ./site/sub/config:/config
+      - ./site/sub/rules:/rules
       - ./site/subscriptions:/subscriptions
       - ./data/subconfig:/data
+      - ./data/backups/clash-rules:/backups
+      - ./runtime/clash-rules.lock:/runtime/clash-rules.lock
     ulimits:
       core: 0
     logging: *bounded-logging
