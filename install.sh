@@ -1750,6 +1750,13 @@ $(if [ -s "${INSTALL_DIR}/runtime/reality-dest-sites.txt" ]; then awk '{ printf 
   Re-check any time:
     cd ${INSTALL_DIR}
     ./scripts/manage.sh security-check
+
+17) Client endpoint routing and diagnostics
+  - The installer automatically adds the VPS public IP/IPv6 and configured node domains as DIRECT exceptions at the top of the generated 3.5.yaml rules; the security check verifies their presence and priority.
+  - On macOS when Shadowrocket TUN is enabled, verify the real physical path with:
+    ping -b en0 -c 4 ${PUBLIC_IPV4:-${SERVER_ADDR:-your-server}}
+    nc -b en0 -vz ${PUBLIC_IPV4:-${SERVER_ADDR:-your-server}} 22
+  - A normal ping may be captured or answered locally by the TUN interface; do not use it alone to decide whether the VPS is down.
 EOF
   chmod 600 "$summary"
 }

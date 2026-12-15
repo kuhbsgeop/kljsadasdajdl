@@ -54,6 +54,7 @@ HY2 逐节点备用客户端必须通过 3X-UI 专用 clients/add API 创建并�
 ## Clash 路由、地区组与 DNS
 
 - 3.5.yaml 会动态识别当前 VPS 的公网 IPv4/IPv6，并将 SERVER_ADDR、DOMAIN_NAMES、SERVER_ALIASES、TLS_SERVER_NAME 中的节点/管理域名作为端点例外；IP 与域名 DIRECT 规则放在用户规则前，域名同步进入 dns.fake-ip-filter。没有固定写死某台 VPS 的地址，迁移或换 IP 后重新运行规则脚本即可更新。
+- 安装自检会进一步确认 VPS 端点 DIRECT 规则确实位于 `rules:` 最前面，避免被后续代理规则或 `MATCH` 覆盖。macOS 使用 Shadowrocket TUN 时，系统路由表仍可能显示 `utun`，普通 `ping` 也可能被 TUN 接管；实际检查公网链路应使用 `ping -b en0 -c 4 <VPS_IP>` 和 `nc -b en0 -vz <VPS_IP> 22`。一键安装运行在 VPS 上，不能替用户修改 Mac 本机的 Shadowrocket 配置或路由表。
 
 - `scripts/upgrade-clash-rules.py` 在安装、订阅刷新、协调更新和每日维护时管理 `3.5.yaml` 的 CN/GFW 规则及 geodata；先备份，再原子替换；下载失败时保留最后一次有效规则数据，不重启 Xray。
 - 默认 `CN_TRAFFIC_MODE=direct`：`RULE-SET,kit-cn`、`GEOSITE,cn`、`DOMAIN-SUFFIX,cn` 和 `GEOIP,CN` 都走 `DIRECT`，中国大陆目的流量不会经过代理节点。`CN_TRAFFIC_MODE=reject` 是可选严格模式，会拒绝访问中国大陆目的 IP/域名，可能导致国内 App、支付、地图和 CDN 不可用。它只影响客户端访问的目的地，不会阻止中国大陆用户连接 VPS。
