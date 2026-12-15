@@ -152,7 +152,7 @@ domain_node_values_for_ports() {
 
 apply_domain_port_remap() {
   local port="$1" entry from to
-  local remaps="${DOMAIN_PORT_REMAP:-445:8454,8447:8455}"
+  local remaps="${DOMAIN_PORT_REMAP:-445:8454,8447:8456}"
   [[ "$port" =~ ^[0-9]+$ ]] || { echo "Port remap input must be numeric: ${port}" >&2; return 1; }
   while IFS= read -r entry; do
     entry="${entry//[[:space:]]/}"
@@ -1397,7 +1397,7 @@ DOMAIN_NODE_MODE=${DOMAIN_NODE_MODE:-1}
 DOMAIN_PORT_MODE=${DOMAIN_PORT_MODE:-1}
 DOMAIN_PORT_START=${DOMAIN_PORT_START:-}
 DOMAIN_PORT_STEP=${DOMAIN_PORT_STEP:-1}
-DOMAIN_PORT_REMAP=${DOMAIN_PORT_REMAP:-445:8454,8447:8455}
+DOMAIN_PORT_REMAP=${DOMAIN_PORT_REMAP:-445:8454,8447:8456}
 VLESS_NODE_COUNT=${VLESS_NODE_COUNT:-10}
 RECREATE_ON_DOMAIN_UPDATE=${RECREATE_ON_DOMAIN_UPDATE:-0}
 RECREATE_MANAGED_INBOUNDS=${RECREATE_MANAGED_INBOUNDS:-0}
