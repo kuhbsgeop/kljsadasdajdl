@@ -89,6 +89,34 @@ esac
             self.assertNotIn(external_probe, source)
         self.assertNotIn("conntrack -F", source)
 
+    def test_domain_remap_targets_are_checked_against_local_xray_listeners(self):
+        source = SCRIPT.read_text()
+        start = source.index("check_domain_remap_xray_ports() {")
+        end = source.index("\n}\n\ncase ", start) + 3
+        block = 'log() { printf "%s\\n" "$*"; }\n' + source[start:end]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bindir = root / "bin"
+            bindir.mkdir()
+            fake_ss = bindir / "ss"
+            fake_ss.write_text('#!/bin/sh\ncat "$SS_OUTPUT"\n')
+            fake_ss.chmod(0o755)
+            env_file = root / ".env"
+            env_file.write_text("DOMAIN_NODE_MODE=1\nDOMAIN_PORT_REMAP=445:8454,8447:8456\n")
+            output = root / "ss.txt"
+            output.write_text('LISTEN 0 4096 *:8456 *:* users:(("xray-linux-amd64",pid=100,fd=7))\n')
+            import os
+            result = subprocess.run(
+                ["bash", "-c", block + "\ncheck_domain_remap_xray_ports\n"],
+                text=True, capture_output=True, check=True,
+                env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}",
+                     "HOST_HEALTH_ENV_FILE": str(env_file), "SS_OUTPUT": str(output)},
+            )
+            self.assertIn("domain_remap_xray_listener port=8456 present", result.stdout)
+            self.assertIn("WARNING: DOMAIN_PORT_REMAP target TCP port 8454 has no local Xray listener", result.stdout)
+            self.assertNotIn("curl ", source)
+            self.assertNotIn("tcpdump", source)
+
     def test_network_counter_delta_warnings_detect_spikes_without_external_probes(self):
         source = SCRIPT.read_text()
         block = "network_counter_deltas() {" + source.split("network_counter_deltas() {", 1)[1].split("\n}\n", 1)[0] + "\n}"
