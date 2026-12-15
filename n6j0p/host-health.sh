@@ -82,6 +82,41 @@ network_counter_deltas() {
   mv -f "$current_file" "$previous_file"
   chmod 600 "$previous_file"
 }
+check_domain_remap_xray_ports() {
+  command -v ss >/dev/null || return 0
+  local script_dir env_file remaps domain_node_mode entry target from
+  local -a mappings
+  script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+  env_file="${HOST_HEALTH_ENV_FILE:-$(dirname "$script_dir")/.env}"
+  remaps="${DOMAIN_PORT_REMAP:-}"
+  domain_node_mode="${DOMAIN_NODE_MODE:-}"
+  if [[ -r "$env_file" ]]; then
+    if [[ -z "$remaps" ]]; then
+      remaps="$(awk -F= '$1=="DOMAIN_PORT_REMAP" {value=substr($0,index($0,"=")+1)} END {print value}' "$env_file" | tr -d '"' | tr -d '[:space:]')"
+    fi
+    if [[ -z "$domain_node_mode" ]]; then
+      domain_node_mode="$(awk -F= '$1=="DOMAIN_NODE_MODE" {value=$2} END {print value}' "$env_file" | tr -d '[:space:]"')"
+    fi
+  fi
+  [[ -n "$remaps" ]] || return 0
+  [[ "$domain_node_mode" != 0 ]] || return 0
+  IFS=',' read -r -a mappings <<< "$remaps"
+  for entry in "${mappings[@]}"; do
+    [[ "$entry" == *:* ]] || { log "WARNING: invalid DOMAIN_PORT_REMAP entry ignored"; continue; }
+    from="${entry%%:*}"
+    target="${entry#*:}"
+    if [[ ! "$from" =~ ^[0-9]+$ || ! "$target" =~ ^[0-9]+$ ]] || (( target < 1 || target > 65535 )); then
+      log "WARNING: invalid DOMAIN_PORT_REMAP entry ignored"
+      continue
+    fi
+    if ss -H -lntp 2>/dev/null | awk -v port="$target" '$4 ~ (":" port "$") && /xray/ {found=1} END {exit !found}'; then
+      log "domain_remap_xray_listener port=$target present"
+    else
+      log "WARNING: DOMAIN_PORT_REMAP target TCP port $target has no local Xray listener"
+    fi
+  done
+}
+
 case "${1:---check}" in
   --capacity) [[ "${2:-}" =~ ^[0-9]+$ ]] || exit 2; capacity "$2"; exit ;;
   --install|--check) ;;
@@ -217,6 +252,8 @@ if command -v ss >/dev/null; then
     log "WARNING: no Xray TCP listener detected; inspect panel/core state (no blind restart attempted)"
   fi
 fi
+check_domain_remap_xray_ports
+
 if command -v sysctl >/dev/null; then
   mtu_probe="$(sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null || printf unavailable)"
   log "tcp_mtu_probing=$mtu_probe"
