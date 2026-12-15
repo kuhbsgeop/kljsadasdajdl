@@ -27,7 +27,7 @@ for key in "${OVERRIDE_KEYS[@]}"; do
 done
 AUTO_ENABLE_TROJAN=0
 ENABLE_TROJAN=0
-DOMAIN_PORT_REMAP="${DOMAIN_PORT_REMAP:-445:8454}"
+DOMAIN_PORT_REMAP="${DOMAIN_PORT_REMAP:-445:8454,8447:8455}"
 REQUESTED_DOMAIN_NAMES="${REQUESTED_DOMAIN_NAMES:-}"
 
 XUI_CONTAINER="${XUI_CONTAINER:-3xui}"
@@ -873,7 +873,7 @@ domain_node_values_for_ports() {
 
 apply_domain_port_remap() {
   local port="$1" entry from to
-  local remaps="${DOMAIN_PORT_REMAP:-445:8454}"
+  local remaps="${DOMAIN_PORT_REMAP:-445:8454,8447:8455}"
   [[ "$port" =~ ^[0-9]+$ ]] || { echo "Port remap input must be numeric: ${port}" >&2; return 1; }
   while IFS= read -r entry; do
     entry="${entry//[[:space:]]/}"

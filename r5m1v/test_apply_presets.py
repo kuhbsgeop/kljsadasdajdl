@@ -45,14 +45,14 @@ class ApplyPresetsTests(unittest.TestCase):
             function("apply_domain_port_remap"),
             function("domain_port_base"),
             function("domain_port_for_index"),
-            "DOMAIN_PORT_START=444 DOMAIN_PORT_STEP=1 DOMAIN_PORT_REMAP=445:8454",
+            "DOMAIN_PORT_START=444 DOMAIN_PORT_STEP=1 DOMAIN_PORT_REMAP=445:8454,8447:8455",
             'for i in 0 1 2; do domain_port_for_index "$i"; echo; done',
             "DOMAIN_PORT_START=8443",
-            'for i in 0 1 2; do domain_port_for_index "$i"; echo; done',
+            'for i in 0 1 2 3 4; do domain_port_for_index "$i"; echo; done',
         ])
         result = subprocess.run(["bash", "-c", script], text=True, capture_output=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ["444", "8454", "446", "8443", "8444", "8445"])
+        self.assertEqual(result.stdout.splitlines(), ["444", "8454", "446", "8443", "8444", "8445", "8446", "8455"])
 
     def test_trojan_ws_tls_inbound_is_hard_disabled(self):
         source = SCRIPT.read_text(encoding="utf-8")

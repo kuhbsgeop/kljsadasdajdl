@@ -54,7 +54,7 @@ DOMAIN_NODE_MODE="${DOMAIN_NODE_MODE:-1}"
 DOMAIN_PORT_MODE="${DOMAIN_PORT_MODE:-1}"
 DOMAIN_PORT_START="${DOMAIN_PORT_START:-}"
 DOMAIN_PORT_STEP="${DOMAIN_PORT_STEP:-1}"
-DOMAIN_PORT_REMAP="${DOMAIN_PORT_REMAP:-445:8454}"
+DOMAIN_PORT_REMAP="${DOMAIN_PORT_REMAP:-445:8454,8447:8455}"
 REALITY_MIN_CLIENT_VERSION="${REALITY_MIN_CLIENT_VERSION:-1.8.2}"
 # Default REALITY dest/SNI rotation list: each node gets a different
 # high-traffic site (dest is "<site>:443", SNI is the site) so nodes do not
@@ -427,7 +427,7 @@ domain_port_base() {
 
 apply_domain_port_remap() {
   local port="$1" entry from to
-  local remaps="${DOMAIN_PORT_REMAP:-445:8454}"
+  local remaps="${DOMAIN_PORT_REMAP:-445:8454,8447:8455}"
   [[ "$port" =~ ^[0-9]+$ ]] || { echo "Port remap input must be numeric: ${port}" >&2; return 1; }
   while IFS= read -r entry; do
     entry="${entry//[[:space:]]/}"
