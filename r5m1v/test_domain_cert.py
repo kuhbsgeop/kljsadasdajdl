@@ -38,6 +38,14 @@ class DomainCertCaddyTests(unittest.TestCase):
             )
             env = os.environ.copy()
             env["SCRIPT"] = str(script_copy)
+            # Keep this rendering test independent of a host Docker daemon; Caddy validation
+            # requires real certificate files and is covered by deployment/integration checks.
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            docker_stub = fake_bin / "docker"
+            docker_stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            docker_stub.chmod(0o755)
+            env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
             result = subprocess.run(
                 ["bash", "-c", 'source "$SCRIPT"; write_caddyfile; cat caddy/Caddyfile'],
                 cwd=root,
