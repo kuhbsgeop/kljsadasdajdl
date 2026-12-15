@@ -361,10 +361,7 @@ show_status() {
     echo "RustDesk客户端配置: ${blue}${ROOT_DIR}/runtime/rustdesk-server.txt${plain}"
   fi
   echo "开机自启动: $(autostart_status)"
-  echo "面板监听: ${cyan}${PANEL_LISTEN_IP}:${PANEL_PORT}${plain}"
-  echo "面板路径: ${cyan}/${WEB_BASE_PATH}/ ${plain}"
   echo "面板访问地址: ${blue}$(panel_url)${plain}"
-  echo "访问模式: ${cyan}$(panel_access_note)${plain}"
   line
   echo "x-ui登录信息如下:"
   echo "登录用户名: ${blue}${PANEL_USERNAME:-unknown}${plain}"
@@ -377,9 +374,7 @@ show_status() {
   echo "REALITY目标: ${blue}${REALITY_TARGET}${plain}"
   echo "AdsPower代理: ${cyan}3X-UI mixed / AdsPower Socks5${plain}  状态: ${blue}${ENABLE_ADSPOWER_PROXY}${plain}  地址: ${blue}${SERVER_ADDR}:${ADSPOWER_PROXY_PORT}${plain}"
   echo "AdsPower账号: ${blue}${ADSPOWER_PROXY_USER:-未生成}${plain}  密码: ${blue}${ADSPOWER_PROXY_PASS:-未生成}${plain}"
-  echo "AdsPower配置: ${blue}${ROOT_DIR}/runtime/adspower-proxy.txt${plain}"
   echo "客户端链接: ${blue}${ROOT_DIR}/runtime/client-links.txt${plain}"
-  echo "面板导出链接: ${blue}${ROOT_DIR}/runtime/panel-all-links.txt${plain}"
   echo "绑定域名: ${blue}${DOMAIN_NAMES:-未配置}${plain}"
   echo "订阅域名别名: ${blue}${SERVER_ALIASES:-${DOMAIN_NAMES:-未配置}}${plain}"
   echo "TLS证书: ${blue}${TLS_CERT_FILE:-未配置}${plain}"
@@ -387,9 +382,6 @@ show_status() {
   echo "订阅转换: ${blue}$(web_origin)/sub/ ${plain}"
   echo "端口转发页面: ${blue}$(web_origin)/forward/ ${plain}"
   echo "端口转发自动填Token: ${blue}$(forward_web_url)${plain}"
-  echo "规则配置: ${blue}$(web_origin)/sub/config/3.5.yaml${plain}"
-  echo "规则编辑Token: ${blue}${SUB_CONFIG_ADMIN_TOKEN:-未生成}${plain}"
-  echo "3X-UI内置订阅前缀: ${blue}$(web_origin)${XUI_BUILTIN_SUB_PATH:-/xui-sub/}${plain}  监听: ${cyan}${XUI_BUILTIN_SUB_LISTEN}:${XUI_BUILTIN_SUB_PORT}${plain}"
   if [ -s runtime/amazon-global.txt ]; then
     echo "亚马逊住宅IP全局订阅:"
     awk '/^Subscription URL:/{show=1; next} show && /^[[:space:]]+https?:/{print "  " $0; exit}' runtime/amazon-global.txt
