@@ -8,10 +8,10 @@ cd "$ROOT_DIR"
 
 OVERRIDE_KEYS=(
   XUI_CONTAINER PANEL_PORT WEB_BASE_PATH SERVER_ADDR DOMAIN_NAMES SERVER_ALIASES DOMAIN_NODE_MODE
-  DOMAIN_PORT_MODE DOMAIN_PORT_START DOMAIN_PORT_STEP VLESS_NODE_COUNT ENABLE_BACKUP_NODES ENABLE_HYSTERIA_BACKUP_NODES
+  DOMAIN_PORT_MODE DOMAIN_PORT_START DOMAIN_PORT_STEP DOMAIN_PORT_REMAP VLESS_NODE_COUNT ENABLE_BACKUP_NODES ENABLE_HYSTERIA_BACKUP_NODES
   REALITY_PORT REALITY_DEST_SITES REALITY_TARGET REALITY_SERVER_NAMES REALITY_SPIDER_X REALITY_MIN_CLIENT_VERSION
-  ENABLE_HYSTERIA ENABLE_TROJAN ENABLE_SHADOWSOCKS ALLOW_SELF_SIGNED_TLS
-  HYSTERIA_PORT HYSTERIA_OBFS_TYPE HYSTERIA_OBFS_PASSWORD TROJAN_PORT SHADOWSOCKS_PORT TLS_CERT_FILE TLS_KEY_FILE TLS_SERVER_NAME
+  ENABLE_HYSTERIA ENABLE_SHADOWSOCKS ALLOW_SELF_SIGNED_TLS
+  HYSTERIA_PORT HYSTERIA_OBFS_TYPE HYSTERIA_OBFS_PASSWORD SHADOWSOCKS_PORT TLS_CERT_FILE TLS_KEY_FILE TLS_SERVER_NAME
   XUI_API_TOKEN
   ENABLE_DOKODEMO DOKODEMO_LISTEN DOKODEMO_PORT DOKODEMO_TARGET_ADDRESS DOKODEMO_TARGET_PORT
   DOKODEMO_NETWORK DOKODEMO_FOLLOW_REDIRECT DOKODEMO_TPROXY DOKODEMO_FORWARDS RECREATE_DOKODEMO_INBOUND
@@ -41,6 +41,9 @@ for key in "${OVERRIDE_KEYS[@]}"; do
   fi
 done
 
+ENABLE_TROJAN=0
+AUTO_ENABLE_TROJAN=0
+
 XUI_CONTAINER="${XUI_CONTAINER:-3xui}"
 PANEL_PORT="${PANEL_PORT:-2053}"
 WEB_BASE_PATH="${WEB_BASE_PATH:-panel}"
@@ -51,6 +54,7 @@ DOMAIN_NODE_MODE="${DOMAIN_NODE_MODE:-1}"
 DOMAIN_PORT_MODE="${DOMAIN_PORT_MODE:-1}"
 DOMAIN_PORT_START="${DOMAIN_PORT_START:-}"
 DOMAIN_PORT_STEP="${DOMAIN_PORT_STEP:-1}"
+DOMAIN_PORT_REMAP="${DOMAIN_PORT_REMAP:-445:8454}"
 REALITY_MIN_CLIENT_VERSION="${REALITY_MIN_CLIENT_VERSION:-1.8.2}"
 # Default REALITY dest/SNI rotation list: each node gets a different
 # high-traffic site (dest is "<site>:443", SNI is the site) so nodes do not
@@ -187,20 +191,48 @@ api_get() {
   curl -fsS "${CURL_RETRY[@]}" -H "Authorization: Bearer ${TOKEN}" "$API_BASE$1"
 }
 
+# A per-invocation marker survives pipelines and command substitutions.
+# Only successful configuration writes require an explicit core restart.
+CORE_CHANGE_MARKER="$(mktemp runtime/.core-change.XXXXXX)"
+trap 'rm -f "$CORE_CHANGE_MARKER"' EXIT
+record_core_change() {
+  local path="$1" response="$2"
+  case "$path" in
+    /panel/api/inbounds/add|/panel/api/inbounds/update/*|/panel/api/inbounds/del/*|/panel/api/clients/add|/panel/api/clients/update/*|/panel/api/xray/update)
+      if jq -e '.success == true' <<< "$response" >/dev/null 2>&1; then
+        printf 'changed\n' >> "$CORE_CHANGE_MARKER"
+      fi ;;
+  esac
+}
+restart_core_if_changed() {
+  if [ ! -s "$CORE_CHANGE_MARKER" ]; then
+    echo "No successful core configuration writes; skipping unnecessary Xray restart."
+    return 0
+  fi
+  echo "Core configuration changed; requesting one Xray restart."
+  api_post_form "/panel/api/server/restartXrayService" | jq -e '.success == true' >/dev/null || return 1
+  : > "$CORE_CHANGE_MARKER"
+}
+
 api_post_json() {
   local path="$1"
-  local file="$2"
-  curl -fsS "${CURL_RETRY[@]}" -X POST \
+  local file="$2" response
+  response="$(curl -fsS "${CURL_RETRY[@]}" -X POST \
     -H "Authorization: Bearer ${TOKEN}" \
     -H "Content-Type: application/json" \
     --data-binary "@${file}" \
-    "$API_BASE$path"
+    "$API_BASE$path")" || return 1
+  record_core_change "$path" "$response"
+  printf '%s\n' "$response"
 }
 
 api_post_form() {
   local path="$1"
   shift
-  curl -fsS "${CURL_RETRY[@]}" -X POST -H "Authorization: Bearer ${TOKEN}" "$@" "$API_BASE$path"
+  local response
+  response="$(curl -fsS "${CURL_RETRY[@]}" -X POST -H "Authorization: Bearer ${TOKEN}" "$@" "$API_BASE$path")" || return 1
+  record_core_change "$path" "$response"
+  printf '%s\n' "$response"
 }
 
 inbound_exists() {
@@ -393,6 +425,23 @@ domain_port_base() {
   printf '%s' "${DOMAIN_PORT_START:-${REALITY_PORT:-443}}"
 }
 
+apply_domain_port_remap() {
+  local port="$1" entry from to
+  local remaps="${DOMAIN_PORT_REMAP:-445:8454}"
+  [[ "$port" =~ ^[0-9]+$ ]] || { echo "Port remap input must be numeric: ${port}" >&2; return 1; }
+  while IFS= read -r entry; do
+    entry="${entry//[[:space:]]/}"
+    [ -n "$entry" ] || continue
+    [[ "$entry" == *:* ]] || { echo "Invalid DOMAIN_PORT_REMAP entry: ${entry}" >&2; return 1; }
+    from="${entry%%:*}"
+    to="${entry#*:}"
+    [[ "$from" =~ ^[0-9]+$ && "$to" =~ ^[0-9]+$ ]] || { echo "Invalid DOMAIN_PORT_REMAP entry: ${entry}" >&2; return 1; }
+    [ "$from" -ge 1 ] && [ "$from" -le 65535 ] && [ "$to" -ge 1 ] && [ "$to" -le 65535 ] || { echo "DOMAIN_PORT_REMAP ports must be between 1 and 65535: ${entry}" >&2; return 1; }
+    if [ "$port" -eq "$from" ]; then port="$to"; fi
+  done < <(printf '%s\n' "$remaps" | tr ',;' '\n')
+  printf '%s' "$port"
+}
+
 domain_port_for_index() {
   local index="$1"
   local base step
@@ -401,7 +450,7 @@ domain_port_for_index() {
   [[ "$base" =~ ^[0-9]+$ ]] || { echo "DOMAIN_PORT_START/REALITY_PORT must be numeric: ${base}" >&2; exit 1; }
   [[ "$step" =~ ^[0-9]+$ ]] || { echo "DOMAIN_PORT_STEP must be numeric: ${step}" >&2; exit 1; }
   [ "$step" -ge 1 ] || { echo "DOMAIN_PORT_STEP must be >= 1." >&2; exit 1; }
-  printf '%d' $((base + index * step))
+  apply_domain_port_remap "$((base + index * step))"
 }
 
 domain_trojan_port_for_index() {
@@ -412,7 +461,7 @@ domain_trojan_port_for_index() {
   [[ "$base" =~ ^[0-9]+$ ]] || { echo "TROJAN_PORT must be numeric: ${base}" >&2; exit 1; }
   [[ "$step" =~ ^[0-9]+$ ]] || { echo "DOMAIN_PORT_STEP must be numeric: ${step}" >&2; exit 1; }
   [ "$step" -ge 1 ] || { echo "DOMAIN_PORT_STEP must be >= 1." >&2; exit 1; }
-  printf '%d' $((base + index * step))
+  apply_domain_port_remap "$((base + index * step))"
 }
 
 safe_node_label() {
@@ -1050,8 +1099,10 @@ write_vless_reality() {
     return
   fi
 
-  local remark="auto-vless-reality-${REALITY_PORT:-443}"
+  local reality_port remark
   local keypair private_key public_key short_id sub_id server_names_json sni file clients_json dest_site target
+  reality_port="$(apply_domain_port_remap "${REALITY_PORT:-443}")"
+  remark="auto-vless-reality-${reality_port}"
 
   keypair="$(api_get "/panel/api/server/getNewX25519Cert")"
   private_key="$(printf '%s' "$keypair" | jq -r '.obj.privateKey')"
@@ -1067,7 +1118,7 @@ write_vless_reality() {
 
   jq -n \
     --arg remark "$remark" \
-    --argjson port "${REALITY_PORT:-443}" \
+    --argjson port "$reality_port" \
     --arg shareAddr "${SERVER_ADDR:-}" \
     --argjson clients "$clients_json" \
     --arg target "$target" \
@@ -1141,14 +1192,14 @@ write_vless_reality() {
     }' > "$file"
 
   recreate_inbound_if_requested "$remark"
-  if [ "${RECREATE_MANAGED_INBOUNDS:-0}" = "1" ] && [ "${REALITY_PORT:-443}" != "443" ]; then
+  if [ "${RECREATE_MANAGED_INBOUNDS:-0}" = "1" ] && [ "$reality_port" != "443" ]; then
     delete_inbound_by_remark "auto-vless-reality-443"
   fi
   if add_inbound_if_missing "$remark" "$file"; then
     {
       echo "VLESS REALITY"
       jq -r \
-        --arg port "${REALITY_PORT:-443}" \
+        --arg port "$reality_port" \
         --arg publicKey "$public_key" \
         --arg sni "$sni" \
         --arg shortId "$short_id" \
@@ -1157,7 +1208,7 @@ write_vless_reality() {
         <<< "$clients_json"
       echo
     } >> runtime/client-links.txt
-    printf '%s %s %s\n' "$remark" "${REALITY_PORT:-443}" "$dest_site" >> runtime/reality-dest-sites.txt
+    printf '%s %s %s\n' "$remark" "$reality_port" "$dest_site" >> runtime/reality-dest-sites.txt
   else
     update_vless_domain_clients "$remark" "$clients_json" || true
   fi
@@ -1626,7 +1677,7 @@ sync_hysteria2_backup_clients() {
   if [ "$updated" = "1" ]; then
     HY2_BACKUP_CLIENTS_CHANGED=1
   fi
-  echo "Verified $actual_count individually authenticated HY2 backup clients on UDP port ${HYSTERIA_PORT:-8443} (one per VLESS/Trojan primary)."
+  echo "Verified $actual_count individually authenticated HY2 backup clients on UDP port ${HYSTERIA_PORT:-8443} (one per VLESS primary)."
 }
 
 write_trojan_per_domain() {
@@ -1747,9 +1798,7 @@ write_trojan_per_domain() {
 }
 
 write_trojan_optional() {
-  if [ "${ENABLE_TROJAN:-0}" != "1" ]; then
-    return 0
-  fi
+  return 0
   if domain_port_mode_active; then
     write_trojan_per_domain
     return
@@ -2205,6 +2254,10 @@ ensure_direct_inbound_route() {
       )
   ' <<<"$template")"
 
+  if [ "$(jq -cS . <<< "$template")" = "$(jq -cS . <<< "$new")" ]; then
+    echo "${label} direct route already current; no write."
+    return 0
+  fi
   tmp_out="runtime/xray-with-direct-route-${safe_tag}.json"
   printf '%s\n' "$new" > "$tmp_out"
   api_post_form "/panel/api/xray/update" \
@@ -2282,6 +2335,10 @@ apply_chain_optional() {
       else . end
   ' <<<"$template")"
 
+  if [ "$(jq -cS . <<< "$template")" = "$(jq -cS . <<< "$new")" ]; then
+    echo "Chain outbound already current; no write."
+    return 0
+  fi
   tmp_out="runtime/xray-with-chain.json"
   printf '%s\n' "$new" > "$tmp_out"
   api_post_form "/panel/api/xray/update" \
@@ -2567,7 +2624,7 @@ if [ "${1:-}" = "--backups-only" ]; then
   sync_hysteria2_backup_clients
   sync_managed_firewall
   write_panel_links
-  api_post_form "/panel/api/server/restartXrayService" | jq -e '.success == true' >/dev/null
+  restart_core_if_changed
   exit 0
 fi
 
@@ -2598,8 +2655,8 @@ if [ ! -s runtime/client-links.txt ] && [ -s runtime/panel-all-links.txt ]; then
   } > runtime/client-links.txt
 fi
 
-api_post_form "/panel/api/server/restartXrayService" | jq . || true
 sync_managed_firewall
+restart_core_if_changed
 chmod 600 runtime/client-links.txt runtime/reality-dest-sites.txt
 echo "Client links saved to runtime/client-links.txt"
 echo "Per-node REALITY dest sites saved to runtime/reality-dest-sites.txt"

@@ -20,8 +20,8 @@ class BackupPortTests(unittest.TestCase):
     def test_domain_certificate_ports_cover_ten_primary_and_one_backup(self):
         source = (ROOT / "n6j0p/domain-cert.sh").read_text()
         script = "\n".join(function(source, n) for n in
-                           ("truthy", "domain_node_values_for_ports", "domain_reality_ports", "domain_trojan_ports"))
-        script += "\nSERVER_ALIASES=a.example,b.example,c.example,d.example,e.example,f.example,g.example\nREALITY_PORT=8443\nTROJAN_PORT=9443\nENABLE_BACKUP_NODES=1\nVLESS_NODE_COUNT=10\ndomain_reality_ports\ndomain_trojan_ports\n"
+                           ("truthy", "domain_node_values_for_ports", "apply_domain_port_remap", "domain_reality_ports", "domain_trojan_ports"))
+        script += "\nSERVER_ALIASES=a.example,b.example,c.example,d.example,e.example,f.example,g.example\nREALITY_PORT=8443\nTROJAN_PORT=9443\nDOMAIN_PORT_REMAP=445:8454\nENABLE_BACKUP_NODES=1\nVLESS_NODE_COUNT=10\ndomain_reality_ports\ndomain_trojan_ports\n"
         self.assertEqual(list(map(int, self.run_shell(script).splitlines())),
                          list(range(8443, 8454)) + list(range(9443, 9451)))
 

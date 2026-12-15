@@ -1,4 +1,6 @@
+import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -21,8 +23,51 @@ class HostHealthTests(unittest.TestCase):
         source=SCRIPT.read_text()
         self.assertNotIn("conntrack -F",source)
         self.assertNotIn("systemctl restart",source)
-        self.assertIn("OnUnitActiveSec=5min",source)
+        self.assertIn("OnUnitActiveSec=1min",source)
         self.assertIn("pct >= 80",source)
+
+    def test_health_snapshots_distinguish_core_and_host(self):
+        source = SCRIPT.read_text()
+        for field in ("core_pids=", "boot=", "uptime_s=", "network_counters", "UdpRcvbufErrors", "rx_dropped"):
+            self.assertIn(field, source)
+
+    def test_presets_and_subscription_skip_unneeded_restart(self):
+        presets = (ROOT / "n6j0p/apply-presets.sh").read_text()
+        sub = (ROOT / "n6j0p/xui-builtin-subscription.sh").read_text()
+        reconcile = (ROOT / "n6j0p/reconcile.sh").read_text()
+        self.assertIn('if [ ! -s "$CORE_CHANGE_MARKER" ]; then', presets)
+        self.assertIn('record_core_change "$path" "$response"', presets)
+        self.assertIn("restart_core_if_changed", presets)
+        self.assertIn('SUB_SETTINGS_CHANGED:-0', sub)
+        self.assertIn("APPLY_AFTER_DOMAIN=0 RECREATE_MANAGED_INBOUNDS=0", reconcile)
+
+    @unittest.skipUnless(shutil.which("jq"), "jq required")
+    def test_core_restart_only_after_successful_mutation(self):
+        source = (ROOT / "n6j0p/apply-presets.sh").read_text()
+        block = source[source.index("record_core_change() {"):source.index("api_post_json() {")]
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "change"
+            count = Path(tmp) / "restarts"
+            script = block + """
+set -e
+CORE_CHANGE_MARKER="$1"
+COUNT="$2"
+: > "$CORE_CHANGE_MARKER"
+api_post_form() {
+  printf 'restart\\n' >> "$COUNT"
+  printf '{"success":true}\\n'
+}
+restart_core_if_changed
+record_core_change "/panel/api/inbounds/update/3" '{"success":false}'
+restart_core_if_changed
+record_core_change "/panel/api/xray/" '{"success":true}'
+restart_core_if_changed
+record_core_change "/panel/api/inbounds/update/3" '{"success":true}'
+restart_core_if_changed
+restart_core_if_changed
+"""
+            subprocess.run(["bash", "-c", script, "test", str(marker), str(count)], check=True, capture_output=True)
+            self.assertEqual(count.read_text().splitlines(), ["restart"])
 
     def test_log_rotation_for_all_services(self):
         source=(ROOT / "compose.yaml").read_text()

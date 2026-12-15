@@ -374,13 +374,18 @@ configure_panel_subscription() {
       | .subKeyFile=""' \
     runtime/xui-setting-all.json > runtime/xui-setting-update.json
 
-  curl -fsS --connect-timeout 3 --max-time 30 \
-    -H "Authorization: Bearer ${token}" \
-    -H "Content-Type: application/json" \
-    -X POST --data-binary @runtime/xui-setting-update.json \
-    "${base%/}/panel/api/setting/update" > runtime/xui-setting-update-response.json
-
-  jq -e '.success == true' runtime/xui-setting-update-response.json >/dev/null
+  jq -e '.success == true and (.obj | type == "object")' runtime/xui-setting-all.json >/dev/null
+  if [ "$(jq -cS '.obj' runtime/xui-setting-all.json)" = "$(jq -cS . runtime/xui-setting-update.json)" ]; then
+    log "Panel subscription settings already current; skipping write and restart."
+  else
+    curl -fsS --connect-timeout 3 --max-time 30 \
+      -H "Authorization: Bearer ${token}" \
+      -H "Content-Type: application/json" \
+      -X POST --data-binary @runtime/xui-setting-update.json \
+      "${base%/}/panel/api/setting/update" > runtime/xui-setting-update-response.json
+    jq -e '.success == true' runtime/xui-setting-update-response.json >/dev/null
+    SUB_SETTINGS_CHANGED=1
+  fi
   write_builtin_client_links "$token" "$base" "$sub_uri" "$json_uri" "$clash_uri" "$sub_path" "$json_path" "$clash_path"
   log "3x-ui built-in subscription base: ${sub_uri:-local-only at ${XUI_BUILTIN_SUB_LISTEN}:${XUI_BUILTIN_SUB_PORT}${sub_path}}"
   log "3x-ui built-in client links: ${ROOT_DIR}/runtime/xui-builtin-sub-links.txt"
@@ -492,6 +497,7 @@ secure_firewall() {
 
 restart_xui_later() {
   [ "$XUI_BUILTIN_RESTART" = "1" ] || return 0
+  [ "${SUB_SETTINGS_CHANGED:-0}" = "1" ] || return 0
   mkdir -p runtime
   chmod 700 runtime
   log "Scheduling 3x-ui restart in ${XUI_BUILTIN_RESTART_DELAY}s so new subscription settings take effect."
@@ -500,6 +506,7 @@ restart_xui_later() {
 
 main() {
   [ "$XUI_BUILTIN_SUB_ENABLE" = "1" ] || exit 0
+  SUB_SETTINGS_CHANGED=0
   configure_panel_subscription
   # Reload env because paths/tokens may have been generated above.
   set -a

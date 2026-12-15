@@ -11,15 +11,15 @@ DEFAULT_REALITY_DEST_SITES="www.intel.com,www.microsoft.com,www.apple.com,www.am
 
 INSTALL_ENV_OVERRIDE_KEYS=(
   PANEL_PORT PANEL_LISTEN_IP WEB_BASE_PATH
-  DOMAIN_NAMES SERVER_ALIASES SERVER_ADDR DOMAIN_NODE_MODE DOMAIN_PORT_MODE DOMAIN_PORT_START DOMAIN_PORT_STEP VLESS_NODE_COUNT
+  DOMAIN_NAMES SERVER_ALIASES SERVER_ADDR DOMAIN_NODE_MODE DOMAIN_PORT_MODE DOMAIN_PORT_START DOMAIN_PORT_STEP DOMAIN_PORT_REMAP VLESS_NODE_COUNT
   RECREATE_ON_DOMAIN_UPDATE RECREATE_MANAGED_INBOUNDS
-  ENABLE_ACME ACME_EMAIL ACME_SERVER ACME_FALLBACK_SERVER REQUIRE_DOMAIN_ORIGIN PUBLIC_IPV4 PUBLIC_IPV6 STRICT_DOMAIN_CERT USE_DOMAIN_FOR_LINKS HTTPS_SITE_ENABLE HTTPS_HTTP_MODE SITE_HTTPS_PORT AUTO_ENABLE_TROJAN
-  ENABLE_TROJAN ENABLE_SHADOWSOCKS ENABLE_HYSTERIA ENABLE_AMAZON_GLOBAL
+  ENABLE_ACME ACME_EMAIL ACME_SERVER ACME_FALLBACK_SERVER REQUIRE_DOMAIN_ORIGIN PUBLIC_IPV4 PUBLIC_IPV6 STRICT_DOMAIN_CERT USE_DOMAIN_FOR_LINKS HTTPS_SITE_ENABLE HTTPS_HTTP_MODE SITE_HTTPS_PORT
+  ENABLE_SHADOWSOCKS ENABLE_HYSTERIA ENABLE_AMAZON_GLOBAL
   ENABLE_BACKUP_NODES ENABLE_HYSTERIA_BACKUP_NODES ENABLE_AUTO_MAINTENANCE HYSTERIA_OBFS_TYPE
   AMAZON_GLOBAL_TOKEN AMAZON_GLOBAL_NODE_NAME AMAZON_GLOBAL_GROUP_NAME AMAZON_GLOBAL_TUN_MTU AMAZON_GLOBAL_PUBLIC_ORIGIN
   REALITY_PORT REALITY_DEST_SITES REALITY_TARGET REALITY_SERVER_NAMES REALITY_SPIDER_X REALITY_MIN_CLIENT_VERSION
   TLS_SERVER_NAME TLS_CERT_FILE TLS_KEY_FILE
-  TROJAN_PORT SHADOWSOCKS_PORT HYSTERIA_PORT
+  SHADOWSOCKS_PORT HYSTERIA_PORT
   ENABLE_DOKODEMO DOKODEMO_LISTEN DOKODEMO_PORT DOKODEMO_TARGET_ADDRESS DOKODEMO_TARGET_PORT
   DOKODEMO_NETWORK DOKODEMO_FOLLOW_REDIRECT DOKODEMO_TPROXY DOKODEMO_FORWARDS
   ENABLE_ADSPOWER_PROXY ADSPOWER_PROXY_REMARK ADSPOWER_PROXY_LISTEN ADSPOWER_PROXY_PORT
@@ -150,10 +150,27 @@ domain_node_values_for_ports() {
   normalize_list_lines "$values"
 }
 
+apply_domain_port_remap() {
+  local port="$1" entry from to
+  local remaps="${DOMAIN_PORT_REMAP:-445:8454}"
+  [[ "$port" =~ ^[0-9]+$ ]] || { echo "Port remap input must be numeric: ${port}" >&2; return 1; }
+  while IFS= read -r entry; do
+    entry="${entry//[[:space:]]/}"
+    [ -n "$entry" ] || continue
+    [[ "$entry" == *:* ]] || { echo "Invalid DOMAIN_PORT_REMAP entry: ${entry}" >&2; return 1; }
+    from="${entry%%:*}"
+    to="${entry#*:}"
+    [[ "$from" =~ ^[0-9]+$ && "$to" =~ ^[0-9]+$ ]] || { echo "Invalid DOMAIN_PORT_REMAP entry: ${entry}" >&2; return 1; }
+    [ "$from" -ge 1 ] && [ "$from" -le 65535 ] && [ "$to" -ge 1 ] && [ "$to" -le 65535 ] || { echo "DOMAIN_PORT_REMAP ports must be between 1 and 65535: ${entry}" >&2; return 1; }
+    if [ "$port" -eq "$from" ]; then port="$to"; fi
+  done < <(printf '%s\n' "$remaps" | tr ',;' '\n')
+  printf '%s' "$port"
+}
+
 domain_reality_ports() {
   local count base step i
   if ! truthy "${DOMAIN_PORT_MODE:-1}"; then
-    printf '%s\n' "${REALITY_PORT:-443}"
+    printf '%s\n' "$(apply_domain_port_remap "${REALITY_PORT:-443}")"
     return
   fi
   count="$(domain_node_values_for_ports | awk 'NF { count++ } END { print count + 0 }')"
@@ -168,14 +185,14 @@ domain_reality_ports() {
   [[ "$step" =~ ^[0-9]+$ ]] || step=1
   [ "$step" -ge 1 ] || step=1
   for ((i = 0; i < count; i++)); do
-    printf '%d\n' $((base + i * step))
+    printf '%s\n' "$(apply_domain_port_remap "$((base + i * step))")"
   done
 }
 
 domain_trojan_ports() {
   local count base step i
   if ! truthy "${DOMAIN_PORT_MODE:-1}"; then
-    printf '%s\n' "${TROJAN_PORT:-9443}"
+    printf '%s\n' "$(apply_domain_port_remap "${TROJAN_PORT:-9443}")"
     return
   fi
   count="$(domain_node_values_for_ports | awk 'NF { count++ } END { print count + 0 }')"
@@ -187,7 +204,7 @@ domain_trojan_ports() {
   [[ "$step" =~ ^[0-9]+$ ]] || step=1
   [ "$step" -ge 1 ] || step=1
   for ((i = 0; i < count; i++)); do
-    printf '%d\n' $((base + i * step))
+    printf '%s\n' "$(apply_domain_port_remap "$((base + i * step))")"
   done
 }
 
@@ -975,10 +992,8 @@ run_config_wizard() {
     ENABLE_ACME=1
     acme_email="$(tty_prompt "ACME email for certificate renewal notices" "${ACME_EMAIL:-admin@${domains%%,*}}")"
     ACME_EMAIL="${ACME_EMAIL:-$acme_email}"
-    if tty_yes_no "Enable Trojan TLS automatically after certificate is issued?" "n"; then
-      ENABLE_TROJAN=1
-      AUTO_ENABLE_TROJAN=1
-    fi
+    ENABLE_TROJAN=0
+    AUTO_ENABLE_TROJAN=0
     if tty_yes_no "Enable HTTPS masquerade site on 443? This moves VLESS REALITY to 8443" "y"; then
       HTTPS_SITE_ENABLE=1
       HTTPS_HTTP_MODE=redirect
@@ -1007,7 +1022,7 @@ run_config_wizard() {
   REALITY_DEST_SITES="${REALITY_DEST_SITES:-$dest_sites}"
 
   if [ -z "${ENABLE_HYSTERIA_BACKUP_NODES+x}" ]; then
-    if tty_yes_no "Enable Hysteria2 backup nodes for VLESS/Trojan? It requires a real TLS certificate" "n"; then
+    if tty_yes_no "Enable Hysteria2 backup nodes for VLESS? It requires a real TLS certificate" "n"; then
       ENABLE_HYSTERIA_BACKUP_NODES=1
       ENABLE_HYSTERIA=1
       HYSTERIA_PORT="${HYSTERIA_PORT:-$(tty_prompt "Hysteria2 UDP port" "8443")}"
@@ -1018,12 +1033,6 @@ run_config_wizard() {
     fi
   fi
 
-  if tty_yes_no "Enable Trojan WS TLS now? It needs a real TLS certificate for best security" "n"; then
-    ENABLE_TROJAN=1
-    TROJAN_PORT="${TROJAN_PORT:-$(tty_prompt "Trojan TCP port" "9443")}"
-    TLS_CERT_FILE="${TLS_CERT_FILE:-$(tty_prompt "TLS cert path inside container/host" "${TLS_CERT_FILE:-}")}"
-    TLS_KEY_FILE="${TLS_KEY_FILE:-$(tty_prompt "TLS key path inside container/host" "${TLS_KEY_FILE:-}")}"
-  fi
 
   if tty_yes_no "Enable Shadowsocks 2022 now? (not recommended: easier to fingerprint than REALITY)" "n"; then
     ENABLE_SHADOWSOCKS=1
@@ -1123,8 +1132,8 @@ apply_existing_env_overrides() {
       has_install_override USE_DOMAIN_FOR_LINKS || set_env_var USE_DOMAIN_FOR_LINKS "1"
       has_install_override HTTPS_SITE_ENABLE || set_env_var HTTPS_SITE_ENABLE "1"
       has_install_override HTTPS_HTTP_MODE || set_env_var HTTPS_HTTP_MODE "redirect"
-      has_install_override AUTO_ENABLE_TROJAN || set_env_var AUTO_ENABLE_TROJAN "0"
-      has_install_override ENABLE_TROJAN || set_env_var ENABLE_TROJAN "1"
+      set_env_var AUTO_ENABLE_TROJAN "0"
+      set_env_var ENABLE_TROJAN "0"
       has_install_override ENABLE_SUBCONVERTER || set_env_var ENABLE_SUBCONVERTER "1"
       has_install_override SUBSCRIPTION_EXPAND_ALIASES || set_env_var SUBSCRIPTION_EXPAND_ALIASES "1"
       has_install_override DOMAIN_NODE_MODE || set_env_var DOMAIN_NODE_MODE "1"
@@ -1181,7 +1190,6 @@ apply_existing_env_overrides() {
   ensure_env_var AMAZON_GLOBAL_TUN_MTU "1400"
   ensure_env_var ENABLE_SHADOWSOCKS "0"
   ensure_env_var SHADOWSOCKS_PORT "8388"
-  ensure_env_var TROJAN_PORT "9443"
   ensure_env_var HYSTERIA_PORT "8443"
   ensure_env_var ENABLE_BACKUP_NODES "1"
   ensure_env_var ENABLE_HYSTERIA_BACKUP_NODES "1"
@@ -1311,14 +1319,13 @@ ENABLE_BACKUP_NODES=${ENABLE_BACKUP_NODES:-1}
 ENABLE_HYSTERIA_BACKUP_NODES=${ENABLE_HYSTERIA_BACKUP_NODES:-1}
 ENABLE_AUTO_MAINTENANCE=${ENABLE_AUTO_MAINTENANCE:-1}
 HYSTERIA_OBFS_TYPE=${HYSTERIA_OBFS_TYPE:-salamander}
-ENABLE_TROJAN=${ENABLE_TROJAN:-0}
+ENABLE_TROJAN=0
 ENABLE_SHADOWSOCKS=${ENABLE_SHADOWSOCKS:-0}
 ALLOW_SELF_SIGNED_TLS=${ALLOW_SELF_SIGNED_TLS:-0}
 TLS_CERT_FILE=${TLS_CERT_FILE:-}
 TLS_KEY_FILE=${TLS_KEY_FILE:-}
 TLS_SERVER_NAME=${TLS_SERVER_NAME:-}
 HYSTERIA_PORT=${HYSTERIA_PORT:-8443}
-TROJAN_PORT=${TROJAN_PORT:-9443}
 SHADOWSOCKS_PORT=${SHADOWSOCKS_PORT:-8388}
 ENABLE_DOKODEMO=${ENABLE_DOKODEMO:-0}
 DOKODEMO_LISTEN=${DOKODEMO_LISTEN:-127.0.0.1}
@@ -1336,7 +1343,8 @@ ADSPOWER_PROXY_PORT=${adspower_proxy_port_default}
 ADSPOWER_PROXY_USER=${adspower_proxy_user_default}
 ADSPOWER_PROXY_PASS=${adspower_proxy_pass_default}
 ADSPOWER_PROXY_UDP=${ADSPOWER_PROXY_UDP:-0}
-SAFE_PROTOCOLS=${SAFE_PROTOCOLS:-vless,trojan,shadowsocks,wireguard,hysteria,tunnel}
+SAFE_PROTOCOLS=${SAFE_PROTOCOLS:-vless,shadowsocks,wireguard,hysteria,tunnel}
+SAFE_PROTOCOLS="$(printf '%s' "$SAFE_PROTOCOLS" | tr ',' '\n' | awk 'tolower($0) != "trojan" && NF { printf "%s%s", sep, $0; sep = "," }')"
 PROTOCOL_GUARD_ACTION=${PROTOCOL_GUARD_ACTION:-disable}
 ENABLE_PROTOCOL_GUARD=${ENABLE_PROTOCOL_GUARD:-1}
 REQUIRE_SECURE_TRANSPORT=${REQUIRE_SECURE_TRANSPORT:-1}
@@ -1371,7 +1379,7 @@ PUBLIC_IPV4=${PUBLIC_IPV4:-}
 PUBLIC_IPV6=${PUBLIC_IPV6:-}
 STRICT_DOMAIN_CERT=${strict_domain_default}
 USE_DOMAIN_FOR_LINKS=${use_domain_default}
-AUTO_ENABLE_TROJAN=${AUTO_ENABLE_TROJAN:-0}
+AUTO_ENABLE_TROJAN=0
 HTTPS_SITE_ENABLE=${https_site_default}
 HTTPS_HTTP_MODE=${https_http_default}
 SITE_HTTPS_PORT=${SITE_HTTPS_PORT:-443}
@@ -1389,6 +1397,7 @@ DOMAIN_NODE_MODE=${DOMAIN_NODE_MODE:-1}
 DOMAIN_PORT_MODE=${DOMAIN_PORT_MODE:-1}
 DOMAIN_PORT_START=${DOMAIN_PORT_START:-}
 DOMAIN_PORT_STEP=${DOMAIN_PORT_STEP:-1}
+DOMAIN_PORT_REMAP=${DOMAIN_PORT_REMAP:-445:8454}
 VLESS_NODE_COUNT=${VLESS_NODE_COUNT:-10}
 RECREATE_ON_DOMAIN_UPDATE=${RECREATE_ON_DOMAIN_UPDATE:-0}
 RECREATE_MANAGED_INBOUNDS=${RECREATE_MANAGED_INBOUNDS:-0}
@@ -1519,9 +1528,8 @@ write_install_summary() {
   local access_url="$public_panel_url"
   local access_note="Panel is reachable directly from the public address above."
   local panel_urls="${INSTALL_DIR}/runtime/panel-public-urls.txt"
-  local reality_ports trojan_ports
+  local reality_ports
   reality_ports="$(domain_reality_ports | awk 'NF && !seen[$0]++ { printf "%s%s/tcp", sep, $0; sep=", " }')"
-  trojan_ports="$(domain_trojan_ports | awk 'NF && !seen[$0]++ { printf "%s%s/tcp", sep, $0; sep=", " }')"
   if [ "${HTTPS_SITE_ENABLE:-0}" = "1" ]; then
     public_panel_url="https://${SERVER_ADDR:-your-server}/${WEB_BASE_PATH:-panel}/"
     access_url="$public_panel_url"
@@ -1578,7 +1586,7 @@ write_install_summary() {
 
 5) Default protocol
   VLESS + TCP/Raw + XTLS Vision + REALITY
-  Port: ${REALITY_PORT:-443}
+  Port: $(apply_domain_port_remap "${REALITY_PORT:-443}")
   Reality dest sites (one per node, rotated in order; dest is site:443, SNI is the site):
 $(printf '%s' "${REALITY_DEST_SITES:-$DEFAULT_REALITY_DEST_SITES}" | tr ',' '\n' | sed 's/^/    /')
   Per-node dest (nodes created by this install):
@@ -1589,16 +1597,12 @@ $(if [ -s "${INSTALL_DIR}/runtime/reality-dest-sites.txt" ]; then awk '{ printf 
   - VLESS + REALITY is the default node: its TLS handshake is indistinguishable
     from a real visit to the dest site, and non-REALITY traffic is forwarded to
     that site, so probes see a normal website.
-  - Trojan (WS + TLS) is the backup for clients without REALITY support; its
-    WebSocket handshake is easier to fingerprint. Non-Trojan traffic falls back
-    to the masquerade site on :80. Trojan auto-enable after certificate
-    issuance is OFF by default (opt in with AUTO_ENABLE_TROJAN=1).
   - The AdsPower SOCKS5 proxy (plaintext, no encryption) is OFF by default;
     enable it only if you need it for a fingerprint browser.
   - Shadowsocks-2022 is OFF by default (its traffic pattern is the easiest to
     fingerprint); enable it only if you need it.
   - Hysteria2 (QUIC + TLS 1.3 + Salamander) is provisioned as a per-node backup
-    for managed VLESS/Trojan clients when ENABLE_HYSTERIA_BACKUP_NODES=1 and a
+    for managed VLESS clients when ENABLE_HYSTERIA_BACKUP_NODES=1 and a
     trusted TLS certificate is available; set it to 0 to disable. The standalone
     Hysteria2 protocol can also be enabled with ENABLE_HYSTERIA=1.
   - VMess and plaintext (no TLS/REALITY) nodes are never generated; the
@@ -1629,9 +1633,6 @@ $(if [ -s "${INSTALL_DIR}/runtime/reality-dest-sites.txt" ]; then awk '{ printf 
 
   Enable Hysteria2 with a real cert:
     TLS_CERT_FILE=/root/cert/fullchain.pem TLS_KEY_FILE=/root/cert/privkey.pem ENABLE_HYSTERIA=1 ./scripts/apply-presets.sh
-
-  Enable Trojan WS TLS with a real cert:
-    TLS_CERT_FILE=/root/cert/fullchain.pem TLS_KEY_FILE=/root/cert/privkey.pem ENABLE_TROJAN=1 ./scripts/apply-presets.sh
 
   Enable Shadowsocks 2022:
     ENABLE_SHADOWSOCKS=1 ./scripts/apply-presets.sh
@@ -1665,7 +1666,6 @@ $(if [ -s "${INSTALL_DIR}/runtime/reality-dest-sites.txt" ]; then awk '{ printf 
 
 9) Firewall reminder
   Public: open ${reality_ports:-${REALITY_PORT:-443}/tcp} for VLESS REALITY.
-  Public: open ${trojan_ports:-${TROJAN_PORT:-9443}/tcp} for Trojan WS TLS when Trojan is enabled.
   Public: open ${ADSPOWER_PROXY_PORT:-31081}/tcp for AdsPower Socks5 when ENABLE_ADSPOWER_PROXY=1 and ADSPOWER_PROXY_LISTEN is public.
   Public: open ${PANEL_PORT:-2053}/tcp for direct panel access (default; the panel binds 0.0.0.0). Keep it closed when PANEL_LISTEN_IP=127.0.0.1.
 

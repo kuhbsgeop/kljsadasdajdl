@@ -475,20 +475,18 @@ protocol_presets_menu() {
   echo "${cyan}协议预设${plain}"
   echo "1. 只套用默认 VLESS Reality"
   echo "2. 启用 Hysteria2"
-  echo "3. 启用 Trojan WS TLS"
-  echo "4. 启用 Shadowsocks 2022"
-  echo "5. 配置链式代理出口【socks/http/trojan】"
-  echo "6. 添加 dokodemo-door 转发入站【3X-UI 中显示为 tunnel】"
-  echo "7. 禁用不安全入站协议【vmess/http/mixed/mtproto/tun】"
-  echo "8. 创建/刷新 AdsPower 指纹浏览器代理【mixed/Socks5】"
+  echo "3. 启用 Shadowsocks 2022"
+  echo "4. 配置链式代理出口【socks/http/trojan】"
+  echo "5. 添加 dokodemo-door 转发入站【3X-UI 中显示为 tunnel】"
+  echo "6. 禁用不安全入站协议【vmess/http/mixed/mtproto/tun】"
+  echo "7. 创建/刷新 AdsPower 指纹浏览器代理【mixed/Socks5】"
   echo "0. 返回"
   read -r -p "请选择: " c </dev/tty || c=""
   case "$c" in
     1) ./scripts/apply-presets.sh ;;
     2) ENABLE_HYSTERIA=1 ./scripts/apply-presets.sh ;;
-    3) ENABLE_TROJAN=1 ./scripts/apply-presets.sh ;;
-    4) ENABLE_SHADOWSOCKS=1 ./scripts/apply-presets.sh ;;
-    5)
+    3) ENABLE_SHADOWSOCKS=1 ./scripts/apply-presets.sh ;;
+    4)
       read -r -p "上游类型 socks/http/trojan [socks]: " ct </dev/tty || ct=""
       read -r -p "上游地址: " ca </dev/tty || ca=""
       read -r -p "上游端口: " cp </dev/tty || cp=""
@@ -501,11 +499,11 @@ protocol_presets_menu() {
         CHAIN_ENABLED=1 CHAIN_TYPE="${ct:-socks}" CHAIN_ADDRESS="$ca" CHAIN_PORT="$cp" CHAIN_MODE="${cm:-manual}" ./scripts/apply-presets.sh
       fi
       ;;
-    6) ./scripts/manage.sh forward ;;
-    7)
+    5) ./scripts/manage.sh forward ;;
+    6)
       PROTOCOL_GUARD_ACTION=disable ./scripts/protocol-guard.sh
       ;;
-    8) ./scripts/manage.sh adspower-proxy ;;
+    7) ./scripts/manage.sh adspower-proxy ;;
     *) return 0 ;;
   esac
 }
@@ -536,18 +534,19 @@ domain_cert_menu() {
   set_env_var ACME_EMAIL "${ACME_EMAIL:-admin@${domains%%,*}}"
   set_env_var ENABLE_ACME "1"
   set_env_var USE_DOMAIN_FOR_LINKS "1"
-  set_env_var AUTO_ENABLE_TROJAN "1"
-  set_env_var ENABLE_TROJAN "1"
+  set_env_var AUTO_ENABLE_TROJAN "0"
+  set_env_var ENABLE_TROJAN "0"
   set_env_var HTTPS_SITE_ENABLE "1"
   set_env_var HTTPS_HTTP_MODE "redirect"
   set_env_var DOMAIN_NODE_MODE "1"
   set_env_var DOMAIN_PORT_MODE "1"
   set_env_var DOMAIN_PORT_STEP "${DOMAIN_PORT_STEP:-1}"
+  set_env_var DOMAIN_PORT_REMAP "${DOMAIN_PORT_REMAP:-445:8454}"
   set_env_var RECREATE_ON_DOMAIN_UPDATE "0"
   set_env_var RECREATE_MANAGED_INBOUNDS "0"
   set_env_var ENABLE_PROTOCOL_GUARD "1"
   set_env_var PROTOCOL_GUARD_ACTION "disable"
-  set_env_var SAFE_PROTOCOLS "${SAFE_PROTOCOLS:-vless,trojan,shadowsocks,wireguard,hysteria,tunnel}"
+  set_env_var SAFE_PROTOCOLS "vless,shadowsocks,wireguard,hysteria,tunnel"
   set_env_var REQUIRE_SECURE_TRANSPORT "1"
 
   refresh_env
