@@ -14,6 +14,36 @@ capacity() {
   printf '%s\n' "$target"
 }
 
+ensure_sysctl_minimum() {
+  local key="$1" minimum="$2" current
+  current="$(sysctl -n "$key" 2>/dev/null || printf 0)"
+  [[ "$current" =~ ^[0-9]+$ ]] || { log "WARNING: $key unavailable"; return 1; }
+  if (( current < minimum )); then
+    sysctl -w "$key=$minimum" >/dev/null || return 1
+    current="$minimum"
+  fi
+  printf '%s = %s\n' "$key" "$current"
+}
+
+configure_udp_buffers() {
+  local file=/etc/sysctl.d/99-3xui-udp-buffers.conf tmp
+  tmp="$(mktemp /etc/sysctl.d/.3xui-udp-buffers.XXXXXX)" || return 1
+  if ! {
+    printf '# Moderate UDP buffers for bursty Hysteria2 and other UDP traffic.\n'
+    ensure_sysctl_minimum net.core.rmem_default 524288
+    ensure_sysctl_minimum net.core.rmem_max 16777216
+    ensure_sysctl_minimum net.core.wmem_default 524288
+    ensure_sysctl_minimum net.core.wmem_max 16777216
+    ensure_sysctl_minimum net.core.netdev_max_backlog 4096
+  } > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$file"
+  log "UDP socket buffer/backlog minima configured; existing higher values preserved"
+}
+
 network_counter_deltas() {
   command -v nstat >/dev/null || return 0
   local state_dir="${HOST_HEALTH_STATE_DIR:-/var/lib/3xui-host-health}"
@@ -84,6 +114,9 @@ if [[ "${1:-}" = --install ]]; then
     log "Connection tracking capacity: $target (no flush)"
   else
     log "WARNING: connection tracking sysctl unavailable; host capacity not configured"
+  fi
+  if ! configure_udp_buffers; then
+    log "WARNING: UDP socket buffer tuning could not be fully configured"
   fi
   # Enable Linux TCP PLPMTUD black-hole recovery. This only changes TCP
   # packet sizing when path-MTU black-hole symptoms are detected; it does not
@@ -187,6 +220,12 @@ fi
 if command -v sysctl >/dev/null; then
   mtu_probe="$(sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null || printf unavailable)"
   log "tcp_mtu_probing=$mtu_probe"
+  udp_buffers=""
+  for key in net.core.rmem_default net.core.rmem_max net.core.wmem_default net.core.wmem_max net.core.netdev_max_backlog; do
+    value="$(sysctl -n "$key" 2>/dev/null || printf unavailable)"
+    udp_buffers+=" ${key##*.}=$value"
+  done
+  log "udp_buffers${udp_buffers}"
 fi
 if command -v nstat >/dev/null; then
   counters="$(nstat -az 2>/dev/null | awk '$1 ~ /^(TcpRetransSegs|TcpExtListenDrops|TcpExtListenOverflows|UdpRcvbufErrors|UdpSndbufErrors|IpInDiscards|IpOutDiscards)$/ {printf "%s%s=%s",sep,$1,$2;sep=" "}' || true)"
