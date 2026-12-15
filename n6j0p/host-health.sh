@@ -115,16 +115,34 @@ boot_id="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || printf unknown)"
 uptime_s="$(awk '{print int($1)}' /proc/uptime)"
 available_kib="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
 log "snapshot boot=$boot_id uptime_s=$uptime_s core_pids=${core_pids:-none} available_kib=$available_kib"
+# Network checks stay local: do not probe public services or send test traffic to third parties.
+log "network_watchdog=local-only"
 if command -v ip >/dev/null; then
-  iface="$(ip -4 route show default | awk 'NR==1 {for(i=1;i<NF;i++) if($i=="dev") {print $(i+1); exit}}')"
-  if [[ "$iface" =~ ^[a-zA-Z0-9_.:-]+$ ]] && [ -d "/sys/class/net/$iface/statistics" ]; then
-    stats=""
-    for key in rx_errors tx_errors rx_dropped tx_dropped; do
-      stats+=" $key=$(cat "/sys/class/net/$iface/statistics/$key" 2>/dev/null || printf unknown)"
-    done
-    log "network iface=$iface carrier=$(cat "/sys/class/net/$iface/carrier" 2>/dev/null || printf unknown)$stats"
+  default_route="$(ip -4 route show default 2>/dev/null | head -n1)"
+  if [[ -n "$default_route" ]]; then
+    log "default_route=present"
+    iface="$(ip -4 route show default 2>/dev/null | awk 'NR==1 {for(i=1;i<NF;i++) if($i=="dev") {print $(i+1); exit}}')"
+    if [[ "$iface" =~ ^[a-zA-Z0-9_.:-]+$ ]] && [ -d "/sys/class/net/$iface/statistics" ]; then
+      stats=""
+      for key in rx_errors tx_errors rx_dropped tx_dropped; do
+        stats+=" $key=$(cat "/sys/class/net/$iface/statistics/$key" 2>/dev/null || printf unknown)"
+      done
+      carrier="$(cat "/sys/class/net/$iface/carrier" 2>/dev/null || printf unknown)"
+      log "network iface=$iface carrier=$carrier$stats"
+      [[ "$carrier" != 0 ]] || log "WARNING: default network interface carrier is down"
+    else
+      log "WARNING: default route exists but its interface could not be identified"
+    fi
   else
-    log "WARNING: no default IPv4 network interface found"
+    log "WARNING: default IPv4 route is missing; no automatic route or firewall changes attempted"
+  fi
+fi
+if command -v ss >/dev/null; then
+  xray_tcp_listeners="$(ss -H -lntp 2>/dev/null | grep -ci 'xray' || true)"
+  [[ "$xray_tcp_listeners" =~ ^[0-9]+$ ]] || xray_tcp_listeners=0
+  log "xray_tcp_listeners=$xray_tcp_listeners"
+  if (( xray_tcp_listeners == 0 )); then
+    log "WARNING: no Xray TCP listener detected; inspect panel/core state (no blind restart attempted)"
   fi
 fi
 if command -v sysctl >/dev/null; then

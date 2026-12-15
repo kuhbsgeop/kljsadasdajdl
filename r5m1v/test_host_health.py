@@ -39,6 +39,16 @@ class HostHealthTests(unittest.TestCase):
         for field in ("core_pids=", "boot=", "uptime_s=", "network_counters", "UdpRcvbufErrors", "rx_dropped"):
             self.assertIn(field, source)
 
+    def test_network_watchdog_checks_local_route_link_and_xray_listener_without_probing_outside(self):
+        source = SCRIPT.read_text()
+        for field in ("default_route=present", "default IPv4 route is missing", "carrier is down", "xray_tcp_listeners="):
+            self.assertIn(field, source)
+        self.assertIn("no blind restart attempted", source)
+        self.assertIn("network_watchdog=local-only", source)
+        for external_probe in ("tcpdump", "ping -", "curl ", "wget ", "nc ", "mtr "):
+            self.assertNotIn(external_probe, source)
+        self.assertNotIn("conntrack -F", source)
+
     def test_presets_and_subscription_skip_unneeded_restart(self):
         presets = (ROOT / "n6j0p/apply-presets.sh").read_text()
         sub = (ROOT / "n6j0p/xui-builtin-subscription.sh").read_text()
