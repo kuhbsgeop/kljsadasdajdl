@@ -26,6 +26,46 @@ class HostHealthTests(unittest.TestCase):
         self.assertIn("OnUnitActiveSec=1min",source)
         self.assertIn("pct >= 80",source)
 
+    def test_udp_buffer_tuning_preserves_higher_admin_values(self):
+        source = SCRIPT.read_text()
+        block = "ensure_sysctl_minimum() {" + source.split("ensure_sysctl_minimum() {", 1)[1].split("\n}\n", 1)[0] + "\n}"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bindir = root / "bin"
+            bindir.mkdir()
+            fake_sysctl = bindir / "sysctl"
+            fake_sysctl.write_text("""#!/bin/sh
+case "$1" in
+  -n) awk -F= -v key="$2" '$1==key {print $2; found=1} END {if (!found) exit 1}' "$FAKE_SYSCTL_STATE" ;;
+  -w) key=${2%%=*}; value=${2#*=}; tmp=${FAKE_SYSCTL_STATE}.tmp; awk -F= -v key="$key" -v value="$value" 'BEGIN{done=0} $1==key {print key"="value; done=1; next} {print} END{if(!done) print key"="value}' "$FAKE_SYSCTL_STATE" > "$tmp"; mv "$tmp" "$FAKE_SYSCTL_STATE" ;;
+esac
+""")
+            fake_sysctl.chmod(0o755)
+            state = root / "sysctl.state"
+            state.write_text("net.core.rmem_default=212992\nnet.core.rmem_max=33554432\n")
+            script = "\n".join([
+                "log() { printf '%s\\n' \"$*\"; }",
+                block,
+                f'export FAKE_SYSCTL_STATE="{state}"',
+                'ensure_sysctl_minimum net.core.rmem_default 524288',
+                'ensure_sysctl_minimum net.core.rmem_max 16777216',
+            ])
+            import os
+            result = subprocess.run(["bash", "-c", script], text=True, capture_output=True,
+                                    env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}, check=True)
+            self.assertIn("net.core.rmem_default = 524288", result.stdout)
+            self.assertIn("net.core.rmem_max = 33554432", result.stdout)
+            self.assertIn("net.core.rmem_default=524288", state.read_text())
+            self.assertIn("net.core.rmem_max=33554432", state.read_text())
+
+    def test_udp_buffer_tuning_is_installed_and_reported(self):
+        source = SCRIPT.read_text()
+        self.assertIn("99-3xui-udp-buffers.conf", source)
+        for key in ("net.core.rmem_default", "net.core.rmem_max", "net.core.wmem_default", "net.core.wmem_max", "net.core.netdev_max_backlog"):
+            self.assertIn(key, source)
+        self.assertIn("existing higher values preserved", source)
+        self.assertIn("udp_buffers${udp_buffers}", source)
+
     def test_tcp_path_mtu_blackhole_recovery_is_installed_and_monitored(self):
         source = SCRIPT.read_text()
         self.assertIn("net.ipv4.tcp_mtu_probing", source)
