@@ -704,6 +704,8 @@ def check_config(text: str, rules_dir: Path, env: dict[str, str] | None = None) 
         ]
     if len(rule_lines) != len(set(rule_lines)):
         errors.append("duplicate YAML list entries remain in the config")
+    if endpoint_rules and rule_lines[:len(endpoint_rules)] != endpoint_rules:
+        errors.append("managed VPS endpoint bypass rules must be the first entries in the rules block")
     return errors
 
 

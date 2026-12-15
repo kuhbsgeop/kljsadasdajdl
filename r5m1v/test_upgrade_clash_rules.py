@@ -94,6 +94,43 @@ class UpgradeClashRulesTests(unittest.TestCase):
         self.assertIn("IP-CIDR,64.176.217.1/32,DIRECT,no-resolve", refreshed)
         self.assertEqual(refreshed, repeated)
 
+    def test_vps_endpoint_bypass_is_first_and_validation_enforces_priority(self):
+        env = {"SERVER_ADDR": "64.176.217.138"}
+        with tempfile.TemporaryDirectory() as tmp:
+            rules_dir = Path(tmp)
+            for filename, minimum in (
+                ("kit-cn.mrs", 128),
+                ("kit-gfw.mrs", 128),
+                ("geoip.dat", 1024),
+                ("geosite.dat", 1024),
+            ):
+                (rules_dir / filename).write_bytes(b"x" * minimum)
+
+            configured = rules.patch_config_text(BASE_CONFIG, None, rules_dir, env)
+            endpoint_rule = "  - IP-CIDR,64.176.217.138/32,DIRECT,no-resolve"
+            self.assertEqual(rules.check_config(configured, rules_dir, env), [])
+            rules_index = configured.splitlines().index("rules:")
+            first_rule = next(
+                line.strip()[2:].strip()
+                for line in configured.splitlines()[rules_index + 1:]
+                if line.strip().startswith("- ")
+            )
+            self.assertEqual(first_rule, endpoint_rule.strip()[2:])
+
+            lines = configured.splitlines()
+            lines.remove(endpoint_rule)
+            custom_index = next(
+                index for index, line in enumerate(lines)
+                if line.strip() == "- DOMAIN,custom.example,🚀 节点选择"
+            )
+            lines.insert(custom_index + 1, endpoint_rule)
+            errors = rules.check_config("\n".join(lines) + "\n", rules_dir, env)
+
+        self.assertTrue(
+            any("endpoint bypass rules must be the first entries" in error for error in errors),
+            errors,
+        )
+
     def test_fake_ip_filter_preserves_user_entries(self):
         config = BASE_CONFIG.replace(
             "  nameserver:\n",

@@ -210,6 +210,13 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertIn("python3 scripts/sync_rules_names.py .", subscription)
         self.assertIn("python3 scripts/upgrade-clash-rules.py", subscription)
 
+    def test_install_summary_documents_vps_endpoint_bypass_diagnostics(self):
+        self.assertIn("17) Client endpoint routing and diagnostics", INSTALL)
+        self.assertIn("automatically adds the VPS public IP/IPv6", INSTALL)
+        self.assertIn("ping -b en0 -c 4", INSTALL)
+        self.assertIn("nc -b en0 -vz", INSTALL)
+        self.assertIn("TUN interface", INSTALL)
+
     def test_security_check_audits_clash_dns_and_cn_policy(self):
         self.assertIn("check_clash_subscription()", SECURITY_CHECK_TEXT)
         self.assertIn("LAN sharing is disabled", SECURITY_CHECK_TEXT)
