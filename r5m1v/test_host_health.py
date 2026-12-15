@@ -26,6 +26,14 @@ class HostHealthTests(unittest.TestCase):
         self.assertIn("OnUnitActiveSec=1min",source)
         self.assertIn("pct >= 80",source)
 
+    def test_tcp_path_mtu_blackhole_recovery_is_installed_and_monitored(self):
+        source = SCRIPT.read_text()
+        self.assertIn("net.ipv4.tcp_mtu_probing", source)
+        self.assertIn("99-3xui-tcp-mtu-probing.conf", source)
+        self.assertIn("sysctl -w net.ipv4.tcp_mtu_probing=1", source)
+        self.assertIn('log "tcp_mtu_probing=$mtu_probe"', source)
+        self.assertIn("does not\n  # redirect traffic", source)
+
     def test_health_snapshots_distinguish_core_and_host(self):
         source = SCRIPT.read_text()
         for field in ("core_pids=", "boot=", "uptime_s=", "network_counters", "UdpRcvbufErrors", "rx_dropped"):

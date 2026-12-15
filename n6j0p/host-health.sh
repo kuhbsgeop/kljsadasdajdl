@@ -46,6 +46,33 @@ if [[ "${1:-}" = --install ]]; then
   else
     log "WARNING: connection tracking sysctl unavailable; host capacity not configured"
   fi
+  # Enable Linux TCP PLPMTUD black-hole recovery. This only changes TCP
+  # packet sizing when path-MTU black-hole symptoms are detected; it does not
+  # redirect traffic, open ports, flush conntrack, or restart services.
+  mtu_probe="$(sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null || true)"
+  mtu_file=/etc/sysctl.d/99-3xui-tcp-mtu-probing.conf
+  if [[ "$mtu_probe" == 0 ]]; then
+    sysctl -w net.ipv4.tcp_mtu_probing=1 >/dev/null
+    mtu_probe=1
+  fi
+  if [[ "$mtu_probe" == 1 && ! -f "$mtu_file" ]]; then
+    tmp="$(mktemp /etc/sysctl.d/.3xui-tcp-mtu-probing.XXXXXX)"
+    printf '# Recover TCP connections from path-MTU black holes.\nnet.ipv4.tcp_mtu_probing = 1\n' > "$tmp"
+    chmod 644 "$tmp"
+    mv "$tmp" "$mtu_file"
+  elif [[ "$mtu_probe" == 1 && -f "$mtu_file" ]]; then
+    if ! grep -Eq '^[[:space:]]*net\.ipv4\.tcp_mtu_probing[[:space:]]*=[[:space:]]*1([[:space:]]*(#.*)?)?$' "$mtu_file"; then
+      tmp="$(mktemp /etc/sysctl.d/.3xui-tcp-mtu-probing.XXXXXX)"
+      printf '# Recover TCP connections from path-MTU black holes.\nnet.ipv4.tcp_mtu_probing = 1\n' > "$tmp"
+      chmod 644 "$tmp"
+      mv "$tmp" "$mtu_file"
+    fi
+  fi
+  if [[ "$mtu_probe" =~ ^[012]$ ]]; then
+    log "TCP path-MTU probing mode: $mtu_probe"
+  else
+    log "WARNING: net.ipv4.tcp_mtu_probing unavailable"
+  fi
   if command -v systemctl >/dev/null && [[ -d /run/systemd/system ]]; then
     script="$(realpath "$0")"
     [[ "$script" =~ ^/[a-zA-Z0-9_./-]+$ ]] || exit 1
@@ -99,6 +126,10 @@ if command -v ip >/dev/null; then
   else
     log "WARNING: no default IPv4 network interface found"
   fi
+fi
+if command -v sysctl >/dev/null; then
+  mtu_probe="$(sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null || printf unavailable)"
+  log "tcp_mtu_probing=$mtu_probe"
 fi
 if command -v nstat >/dev/null; then
   counters="$(nstat -az 2>/dev/null | awk '$1 ~ /^(TcpRetransSegs|TcpExtListenDrops|TcpExtListenOverflows|UdpRcvbufErrors|UdpSndbufErrors|IpInDiscards|IpOutDiscards)$/ {printf "%s%s=%s",sep,$1,$2;sep=" "}' || true)"
