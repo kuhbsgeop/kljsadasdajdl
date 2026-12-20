@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sync the 3.5.yaml template to the CURRENT subscription node names.
 
-The five general node groups receive every current node. Regional groups are
+General node groups track current nodes. Fault transfer uses one entry per endpoint. Regional groups are
 populated only with names that identify that region; when none match, they
 fall back to the manual group rather than becoming DIRECT-only or invalid.
 
@@ -30,6 +30,7 @@ REGION_GROUP_PATTERNS = {
     '🇰🇷 韩国节点': r'韩国|Korea|Seoul|首尔|(?<![A-Za-z])KR(?![A-Za-z])',
     '🎥 奈飞节点': r'奈飞|Netflix|流媒体|(?<![A-Za-z])NF(?![A-Za-z])',
 }
+FALLBACK_GROUP = '🔯 故障转移'
 PLACEHOLDERS = {'测试3ip', '测试4域名', '测试5V6', '测试6域名', '测试10域名'}
 REGION_PLACEHOLDERS = {f'__REGION_{key}__' for key in ('HK', 'JP', 'US', 'TW', 'SG', 'KR', 'NETFLIX')}
 PROXY_TEMPLATE = ('  - {name: %s, server: example.com, port: 443, type: vmess, '
@@ -67,13 +68,27 @@ def main():
 
     # 1. Current node names, in subscription-file order.
     names = []
+    fallback_names = []
+    endpoints = set()
     for line in sub_txt.read_text(encoding='utf-8').splitlines():
         line = line.strip()
         if '://' not in line or '#' not in line:
             continue
         remark = urllib.parse.unquote(line.split('#', 1)[1])
-        if remark:
+        if remark and remark not in names:
             names.append(remark)
+            endpoint = None
+            try:
+                parsed = urllib.parse.urlsplit(line)
+                if parsed.scheme in ('vless', 'trojan', 'hysteria2') and parsed.hostname and parsed.port:
+                    transport = 'udp' if parsed.scheme == 'hysteria2' else 'tcp'
+                    endpoint = parsed.hostname.rstrip('.'), parsed.port, transport
+            except ValueError:
+                pass
+            if endpoint is None or endpoint not in endpoints:
+                fallback_names.append(remark)
+            if endpoint is not None:
+                endpoints.add(endpoint)
     names = list(dict.fromkeys(names))
     if not names:
         raise SystemExit('no node names found in subscription file')
@@ -159,18 +174,22 @@ def main():
                             i += 1
                         if gname in NODE_GROUPS:
                             indent = items[0][0] if items else '      - '
-                            kept = [(ind, val) for ind, val in items
-                                    if val not in known_node_names
-                                    and val not in PLACEHOLDERS]
+                            if gname == FALLBACK_GROUP:
+                                members, kept = fallback_names, []
+                            else:
+                                members = names
+                                kept = [(ind, val) for ind, val in items
+                                        if val not in known_node_names
+                                        and val not in PLACEHOLDERS]
                             dropped = len(items) - len(kept)
-                            for n in names:
+                            for n in members:
                                 out.append(f'{indent}{n}')
                             for ind, val in kept:
                                 out.append(f'{ind}{val}')
                             groups_fixed += 1
                             print(f'group [{gname}]: {len(items)} items '
                                   f'({dropped} node names replaced, '
-                                  f'{len(kept)} non-node kept) -> {len(names)} names')
+                                  f'{len(kept)} non-node kept) -> {len(members)} names')
                         elif gname in REGION_GROUP_PATTERNS:
                             indent = items[0][0] if items else '      - '
                             kept = [
@@ -178,7 +197,7 @@ def main():
                                 if val not in known_node_names
                                 and val not in PLACEHOLDERS
                                 and val not in REGION_PLACEHOLDERS
-                                and val != 'DIRECT'
+                                and val not in {'DIRECT', '🚀 手动切换'}
                             ]
                             matched = region_members[gname]
                             members = matched or ['🚀 手动切换']
@@ -210,6 +229,8 @@ def main():
     text = '\n'.join(out) + '\n'
     for n in names:
         expected = 1 + len(NODE_GROUPS) + sum(n in members for members in region_members.values())
+        if n not in fallback_names:
+            expected -= 1
         proxy_count = sum(1 for line in out if line.startswith(f'  - {{name: {n},'))
         group_count = sum(1 for line in out if line.strip() == f'- {n}')
         count = proxy_count + group_count

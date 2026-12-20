@@ -662,7 +662,9 @@ class Handler(BaseHTTPRequestHandler):
                 refresh_managed_clash_rules()
             config_text = load_config_text(config_source)
             links = load_source_links(source)
-            rendered = render_clash_config(config_text, links)
+            rendered = render_clash_config(
+                config_text, links, managed=not config_source and source in ("", MANAGED_SOURCE)
+            )
         except Exception as exc:
             self.send_text(500, f"Render failed: {exc}")
             return
@@ -696,7 +698,9 @@ class Handler(BaseHTTPRequestHandler):
                 refresh_managed_clash_rules()
             config_text = load_config_text(config_source)
             links = load_source_links(source)
-            rendered = render_clash_config(config_text, links)
+            rendered = render_clash_config(
+                config_text, links, managed=not config_source and source in ("", MANAGED_SOURCE)
+            )
         except FileNotFoundError:
             self.send_text(404, "Short link not found.")
             return
@@ -936,27 +940,7 @@ def is_managed_hy2_backup(inbound, client):
 
 
 def fetch_xui_links():
-    links = []
-    inbounds = xui_json("/panel/api/inbounds/list")
-    emails = []
-    for inbound in inbounds.get("obj", []) or []:
-        if inbound.get("enable", True) is False:
-            continue
-        settings = parse_settings(inbound.get("settings"))
-        for client in settings.get("clients") or []:
-            if not isinstance(client, dict) or client.get("enable", True) is False:
-                continue
-            if (ALL_NODES_SUB_ID and client.get("subId") != ALL_NODES_SUB_ID
-                    and not is_managed_hy2_backup(inbound, client)):
-                continue
-            email = client.get("email")
-            if email and email not in emails:
-                emails.append(email)
-    for email in emails:
-        data = xui_json("/panel/api/clients/links/" + quote(email, safe=""))
-        if data.get("success") and isinstance(data.get("obj"), list):
-            links.extend(str(v) for v in data["obj"] if isinstance(v, str))
-    return unique_links(links)
+    return fetch_xui_links_for_sub_id(ALL_NODES_SUB_ID or None)
 
 
 def parse_settings(value):
@@ -973,7 +957,8 @@ def parse_settings(value):
 def fetch_xui_links_for_sub_id(sub_id):
     links = []
     inbounds = xui_json("/panel/api/inbounds/list")
-    emails = []
+    emails = {}
+    other_sub_emails = set()
     for inbound in inbounds.get("obj", []) or []:
         settings = parse_settings(inbound.get("settings"))
         for client in settings.get("clients") or []:
@@ -981,19 +966,74 @@ def fetch_xui_links_for_sub_id(sub_id):
                 continue
             if inbound.get("enable", True) is False or client.get("enable", True) is False:
                 continue
-            if client.get("subId") != sub_id and not (
+            email = client.get("email")
+            if not email:
+                continue
+            if sub_id is not None and client.get("subId") != sub_id and not (
                 ALL_NODES_SUB_ID and sub_id == ALL_NODES_SUB_ID
                 and is_managed_hy2_backup(inbound, client)
             ):
+                other_sub_emails.add(email)
                 continue
-            email = client.get("email")
-            if email and email not in emails:
-                emails.append(email)
-    for email in emails:
+            emails.setdefault(email, []).append((inbound, client))
+    for email, entries in emails.items():
         data = xui_json("/panel/api/clients/links/" + quote(email, safe=""))
         if data.get("success") and isinstance(data.get("obj"), list):
-            links.extend(str(v) for v in data["obj"] if isinstance(v, str))
+            for link in data["obj"]:
+                if isinstance(link, str):
+                    # The panel endpoint is keyed only by email. If it is
+                    # shared across enabled subscriptions, do not reinterpret
+                    # a returned link as belonging to the requested inbound.
+                    fixed = link if email in other_sub_emails else align_managed_link_port(link, entries)
+                    if fixed:
+                        links.append(fixed)
     return unique_links(links)
+
+
+def align_managed_link_port(link, entries):
+    """Use the active inbound port for installer-owned, direct VLESS/Hy2 links."""
+    try:
+        parsed = urlparse(link)
+    except ValueError:
+        return None
+    managed_protocols = {
+        "hysteria2": ("hysteria", "auto-hysteria2-"),
+        "vless": ("vless", "auto-vless-reality-"),
+    }
+    if parsed.scheme not in managed_protocols:
+        return link
+    protocol, remark_prefix = managed_protocols[parsed.scheme]
+    ports = set()
+    for inbound, client in entries:
+        if inbound.get("protocol") != protocol:
+            continue
+        # Do not rewrite hand-configured clients or explicit external proxies.
+        comment = client.get("comment") or ""
+        share_addr = inbound.get("shareAddr") or ""
+        _, _, explicit_share_port = split_netloc(share_addr)
+        if (not (inbound.get("remark") or "").startswith(remark_prefix)
+                or not comment.startswith("domain-node:")
+                or "generated by 3xui-selfhost-kit" not in comment
+                or (explicit_share_port and (share_addr.startswith("[") or share_addr.count(":") == 1))
+                or parse_settings(inbound.get("streamSettings")).get("externalProxy")):
+            return link
+        try:
+            ports.add(validate_port(inbound.get("port"), "inbound port"))
+        except ValueError:
+            return link
+    if not ports:
+        return link
+    try:
+        if parsed.port in ports:
+            return link
+    except ValueError:
+        return None
+    if len(ports) != 1 or not parsed.hostname:
+        # Multiple enabled inbounds for one email: don't guess which owns this link.
+        return None
+    userinfo, host, _ = split_netloc(parsed.netloc)
+    authority = (userinfo + "@" if userinfo else "") + format_host(host)
+    return parsed._replace(netloc=f"{authority}:{next(iter(ports))}").geturl()
 
 
 def aliases():
@@ -1109,8 +1149,6 @@ def refresh_subscription_links():
     # cartesian expansion would duplicate nodes and stale credentials.
     if len(links) == 1:
         links = expand_links_for_aliases(links)
-    elif len(links) == len(aliases()):
-        links = align_links_to_aliases(links) or links
     write_subscription_links(links)
     return links
 
@@ -1474,13 +1512,46 @@ def expand_region_proxy_groups(config_text, rendered_names, previous_names=None)
             if not match:
                 continue
             value = strip_yaml_scalar(match.group(2))
-            if value in known_node_names or value == "DIRECT" or value.startswith("__REGION_"):
+            if value in known_node_names or value in ("DIRECT", fallback) or value.startswith("__REGION_"):
                 continue
             existing.append(line)
         indent = re.match(r"^(\s+-\s+)", lines[proxies_line + 1]).group(1) if item_end > proxies_line + 1 else "      - "
         replacement = [indent + q(name) for name in members] + existing
         lines[proxies_line + 1:item_end] = replacement
         group_end += len(replacement) - (item_end - proxies_line - 1)
+    return "\n".join(lines) + "\n"
+
+
+def rebuild_managed_fallback(config_text, nodes):
+    """Refresh the generated fallback's concrete endpoints, never DIRECT."""
+    lines = config_text.splitlines()
+    in_groups = False
+    members = []
+    seen = set()
+    for name, node in nodes:
+        # parse_node always puts server and port immediately after name.
+        # Alias labels/credentials on one listener are not independent paths.
+        transport = "udp" if "type: hysteria2" in node else "tcp"
+        endpoint = (node[1], node[2], transport)
+        if endpoint not in seen:
+            seen.add(endpoint)
+            members.append(f"      - {q(name)}")
+    fallback = False
+    for i, line in enumerate(lines):
+        if re.match(r"^proxy-groups:\s*$", line):
+            in_groups = True
+        elif in_groups and re.match(r"^[A-Za-z0-9_-][^:]*:\s*", line):
+            break
+        elif in_groups and re.match(r"^  - name:\s*", line):
+            fallback = strip_yaml_scalar(line.split(":", 1)[1]) == "🔯 故障转移"
+        elif fallback and line == "    url: http://www.gstatic.com/generate_204":
+            lines[i] = "    url: https://www.gstatic.com/generate_204"
+        elif fallback and re.match(r"^    proxies:\s*(?:\[.*\])?\s*$", line):
+            end = i + 1
+            while end < len(lines) and re.match(r"^      -\s+", lines[end]):
+                end += 1
+            lines[i:end] = ["    proxies:"] + members
+            break
     return "\n".join(lines) + "\n"
 
 
@@ -1503,7 +1574,7 @@ def replace_proxies_block(config_text, proxy_lines):
     return "\n".join(new_lines) + "\n"
 
 
-def render_clash_config(config_text, links):
+def render_clash_config(config_text, links, managed=False):
     parsed_links = []
     for link in links:
         node = parse_node(link)
@@ -1513,7 +1584,7 @@ def render_clash_config(config_text, links):
         raise ValueError("No supported nodes were found.")
 
     names = placeholder_names(config_text)
-    rendered_names = rendered_node_names([link for link, _ in parsed_links], names)
+    rendered_names = rendered_node_names([link for link, _ in parsed_links], [] if managed else names)
     proxy_lines = []
     for idx, name in enumerate(rendered_names):
         _, node = parsed_links[idx % len(parsed_links)]
@@ -1523,6 +1594,10 @@ def render_clash_config(config_text, links):
 
     rendered = replace_proxies_block(config_text, proxy_lines)
     rendered = expand_proxy_group_references(rendered, proxy_group_expansions(names, rendered_names))
+    if managed:
+        rendered = rebuild_managed_fallback(
+            rendered, zip(rendered_names, (node for _, node in parsed_links))
+        )
     return expand_region_proxy_groups(rendered, rendered_names, names)
 
 

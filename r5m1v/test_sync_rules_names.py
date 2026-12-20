@@ -135,6 +135,28 @@ class SyncRulesNamesTests(unittest.TestCase):
         self.assertIn("Netflix-01", netflix)
         self.assertNotIn("old-hk-node", text)
 
+    def test_fallback_drops_unknown_and_direct_and_deduplicates_only_shared_transport(self):
+        rules = MINIMAL_RULES.replace("type: fallback\n    proxies:\n",
+                                      "type: fallback\n    proxies:\n      - missing-node\n      - DIRECT\n")
+        links = [
+            "vless://id@a.example:8443#tcp",
+            "hysteria2://pw@a.example:8443#hy-main",
+            "hysteria2://other@a.example:8443#hy-alias",
+            "hysteria2://pw@b.example:8443#hy-distinct",
+        ]
+        result, text = self.run_sync(links, rules)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        fallback = text.split("  - name: 🔯 故障转移", 1)[1].split("  - name:", 1)[0]
+        self.assertIn("- tcp", fallback)
+        self.assertIn("- hy-main", fallback)
+        self.assertIn("- hy-distinct", fallback)
+        self.assertNotIn("hy-alias", fallback)
+        self.assertNotIn("DIRECT", fallback)
+        self.assertNotIn("missing-node", fallback)
+        second, refreshed = self.run_sync(links, text)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(refreshed, text)
+
     def test_aborts_when_subscription_is_empty(self):
         result, _ = self.run_sync([])
         self.assertNotEqual(result.returncode, 0)
